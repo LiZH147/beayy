@@ -232,7 +232,10 @@ pub fn start(paused: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         }
         let now = Local::now();
         let today = now.date_naive();
-        if (now.hour(), now.minute()) >= (23, 30) && !path_of(today).exists() {
+        let settings = crate::data::read_settings_raw();
+        let schedule = settings.get("summary_time").and_then(|v| v.as_str()).unwrap_or("23:30");
+        let (sh, sm) = schedule.split_once(":").and_then(|(h, m)| Some((h.parse::<u32>().ok()?, m.parse::<u32>().ok()?))).filter(|(h, m)| *h < 24 && *m < 60).unwrap_or((23, 30));
+        if (now.hour(), now.minute()) >= (sh, sm) && !path_of(today).exists() {
             let _ = generate(today);
         }
         if (now.hour(), now.minute()) >= (0, 15) {

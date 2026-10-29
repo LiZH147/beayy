@@ -12,7 +12,13 @@ use std::fs;
 use std::path::PathBuf;
 
 const PICKUP_GAP: f64 = 60.0;
-const HARD_STOP: u32 = 21;
+
+fn parse_clock(value: &str, fallback: (u32, u32)) -> (u32, u32) {
+    value.split_once(':')
+        .and_then(|(h, m)| Some((h.parse::<u32>().ok()?, m.parse::<u32>().ok()?)))
+        .filter(|(h, m)| *h < 24 && *m < 60)
+        .unwrap_or(fallback)
+}
 const LOCK_ID: &str = "com.apple.SleepLockScreen";
 
 fn home() -> PathBuf {
@@ -296,8 +302,11 @@ fn phone_day(ev: &[PhoneEv], date: NaiveDate, names: &HashMap<String, String>) -
     }
     let (s, e) = day_bounds(date);
     let (s0, e0) = (s.timestamp() as f64, e.timestamp() as f64);
-    let stop = (s + Duration::hours(HARD_STOP as i64)).timestamp() as f64;
-    let dawn_end = (s + Duration::hours(5)).timestamp() as f64;
+    let settings = read_settings_raw();
+    let (night_h, night_m) = parse_clock(settings.get("night_start").and_then(Value::as_str).unwrap_or("21:00"), (21, 0));
+    let stop = (s + Duration::hours(night_h as i64) + Duration::minutes(night_m as i64)).timestamp() as f64;
+    let (dawn_h, dawn_m) = parse_clock(settings.get("dawn_start").and_then(Value::as_str).unwrap_or("05:00"), (5, 0));
+    let dawn_end = (s + Duration::hours(dawn_h as i64) + Duration::minutes(dawn_m as i64)).timestamp() as f64;
     let synced = ev.iter().map(|x| x.t).fold(f64::MIN, f64::max);
     let mut spans: Vec<(f64, f64, String)> = Vec::new();
     let mut opened: HashMap<&str, (f64, &str)> = HashMap::new();
@@ -1391,10 +1400,15 @@ pub fn save_rules(rules: Value) -> Result<(), String> {
 pub fn get_settings() -> Value {
     let s = read_settings_raw();
     let get = |k: &str, d: &str| s.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).unwrap_or(d).to_string();
+    let pref = |k: &str, d: &str| s.get(k).and_then(Value::as_str).map(|v| parse_clock(v, parse_clock(d, (0, 0)))).map(|(h, m)| format!("{h:02}:{m:02}")).unwrap_or_else(|| d.to_string());
     json!({
         "gateway": get("gateway", beayy_core::DEFAULT_GATEWAY),
         "model_segment": get("summary_model", beayy_core::DEFAULT_MODEL),
+        "model_providers": s.get("model_providers").cloned().unwrap_or_else(|| json!([])),
+        "gateway_daily": get("gateway_daily", &get("gateway", beayy_core::DEFAULT_GATEWAY)),
         "model_daily": get("daily_model", &get("summary_model", beayy_core::DEFAULT_MODEL)),
+        "summary_time": pref("summary_time", "23:30"),
+        "night_start": pref("night_start", "21:00"),
         "default_gateway": beayy_core::DEFAULT_GATEWAY,
         "default_model": beayy_core::DEFAULT_MODEL,
         "transcribe_server": beayy_remote::cloud::transcribe_server(),
@@ -1421,7 +1435,7 @@ pub fn get_settings() -> Value {
 #[cfg_attr(not(beayy_mobile), tauri::command)]
 pub fn save_settings(settings: Value) -> Result<(), String> {
     let mut s = read_settings_raw();
-    let map = [("gateway", "gateway"), ("model_segment", "summary_model"), ("model_daily", "daily_model"), ("repo_path", "repo_path"), ("blocklist", "blacklist"), ("onboarded", "onboarded"), ("relay_server", "relay_server"), ("transcribe_server", "transcribe_server"), ("speaker_name", "speaker_name"), ("model_mode", "model_mode"), ("map_mode", "map_mode")];
+    let map = [("gateway", "gateway"), ("gateway_daily", "gateway_daily"), ("model_providers", "model_providers"), ("model_segment", "summary_model"), ("model_daily", "daily_model"), ("summary_time", "summary_time"), ("night_start", "night_start"), ("repo_path", "repo_path"), ("blocklist", "blacklist"), ("onboarded", "onboarded"), ("relay_server", "relay_server"), ("transcribe_server", "transcribe_server"), ("speaker_name", "speaker_name"), ("model_mode", "model_mode"), ("map_mode", "map_mode")];
     for (from, to) in map {
         if let Some(mut v) = settings.get(from).cloned() {
             // 同步服务器、转写服务填的就是官方的，存成空（官方地址以后变了跟着变）

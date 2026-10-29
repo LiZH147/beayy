@@ -601,6 +601,7 @@ function placeDialog(v) {
 
 function actogram(rows, cur) {
   let html = "";
+  const nightStart = Number((S.settings && S.settings.night_start) ?? 21);
   for (const [k, x] of rows.entries()) {
     // 行末：这一晚的分钟数＝当天 21 点以后＋次日 0–5 点（次日没有数据就只算当天）
     const nx = rows[k + 1] || x.next;
@@ -608,14 +609,14 @@ function actogram(rows, cur) {
     html += x.has ? `<a class="d${x.date === cur ? " cur" : ""}" href="#/summary/${x.date}">${short(x.date)}</a>` : `<span class="d">${short(x.date)}</span>`;
     for (let h = 0; h < 24; h++) {
       const c = x.hc[h], p = x.hp[h];
-      if (h >= 21) late += Math.max(c, p);
+      if (h >= nightStart) late += Math.max(c, p);
       html += `<div class="cell${isNight(h) && (c || p) ? " n" : ""}" title="${short(x.date)} ${h}:00 电脑 ${c} 分钟 · 手机 ${p} 分钟"><span style="${shade(c, "--rec-computer")}"></span><span style="${shade(p, "--rec-phone")}"></span></div>`;
     }
     html += `<span class="late">${late > 10 ? late + "m" : ""}</span>`;
   }
   const axis = Array.from({ length: 8 }, (_, i) => `<span style="grid-column:${2 + i * 3}">${i * 3}</span>`).join("");
   return `<div role="img" aria-label="最近 ${rows.length} 天作息图"><div class="acto">${html}</div><div class="acto-axis" aria-hidden="true">${axis}</div></div>
-    <div class="legend"><span><i style="background:var(--rec-computer)"></i>电脑</span><span><i style="background:var(--rec-phone)"></i>手机</span><span><i style="background:var(--rec-night)"></i>熬夜分钟（21:00–5:00）</span></div>`;
+    <div class="legend"><span><i style="background:var(--rec-computer)"></i>电脑</span><span><i style="background:var(--rec-phone)"></i>手机</span><span><i style="background:var(--rec-night)"></i>熬夜分钟（${nightStart}:00–${(nightStart + 8) % 24}:00）</span></div>`;
 }
 
 // ---------- 状态 ----------
@@ -1430,8 +1431,7 @@ async function renderDevices() {
   const missing = [["accessibility", "辅助功能"], ["input_monitoring", "输入监控"], ["full_disk_access", "完全磁盘访问"]].filter(([k]) => perm[k] === false).map(([, n]) => n);
   const notice = me && missing.length ? `<div class="mx-notice"><span>这台电脑缺${missing.join("、")}权限，记不全。</span><a class="mx-btn mx-btn--secondary mx-btn--sm" href="#/devices/${encodeURIComponent(me.id)}">去处理</a></div>` : "";
   const adding = `<div class="add-dev">
-      <div class="add-opt">${DEV_ICON.iphone}<div><b>iPhone</b><span>不用装 app。iPhone 上打开 设置 → 屏幕使用时间 →「跨设备共享」，用同一个 Apple 账号，这台 Mac 就能读到。</span></div></div>
-      <div class="add-opt">${DEV_ICON.mac}<div><b>另一台 Mac</b><span>装上 Beayy，在设置里用同一个账号登录，记录就会同步过来，出现在下面的列表里。</span></div></div>
+      
       <div class="add-opt">${DEV_ICON.win}<div><b>Windows 电脑</b><span>装上 Windows 版，用同一个账号登录。记的内容和 Mac 一样（打字、点击、界面文字、切换程序、在不在电脑前），还在试用。</span></div></div>
     </div>`;
   const rows = devs.map((d) => `<a class="mx-row" href="#/devices/${encodeURIComponent(d.id)}"><span class="mx-row-mark">${DEV_ICON[d.kind] || DEV_ICON.mac}</span>
@@ -1760,7 +1760,7 @@ function bindSync() {
 // ---------- 设置 ----------
 
 const THEMES = [["", "跟随系统"], ["light", "浅色"], ["dark", "深色"]];
-const SETTING_KEYS = ["gateway", "model_segment", "repo_path", "blocklist", "relay_server"];
+const SETTING_KEYS = ["gateway", "gateway_daily", "model_segment", "model_daily", "summary_time", "night_start", "repo_path", "blocklist", "relay_server"];
 const same = (a, b) => JSON.stringify(SETTING_KEYS.map((k) => a[k])) === JSON.stringify(SETTING_KEYS.map((k) => b[k]));
 /** Windows 版：没有钥匙串和系统授权（密钥存数据目录，采集不用授权） */
 const IS_WIN = /Windows/.test(navigator.userAgent);
@@ -2058,6 +2058,8 @@ async function renderSettings() {
       + (mobile ? phoneSection() : "")
       + section("通用", (mobile ? "" : setRow("开机自动启动", "登录电脑后自动开始记录。", `<button class="mx-switch" role="switch" id="login" aria-checked="${!!st.login_item}" aria-label="开机自动启动"></button>`))
         + setRow("主题", "", `<div class="mx-seg" role="tablist" id="theme">${THEMES.map(([k, v]) => `<button role="tab" aria-selected="${k === theme}" class="${k === theme ? "is-on" : ""}" data-theme="${k}">${v}</button>`).join("")}</div>`))
+        + (mobile ? "" : setRow("日总结时间", "每天在这个时间生成日总结。", `<input class="mx-input mx-input--sm mono" id="summary-time" type="time" value="${esc(cf.summary_time || "06:00")}" aria-label="日总结时间">`))
+        + (mobile ? "" : setRow("夜间开始", "作息图从这个时间开始统计熬夜。", `<input class="mx-input mx-input--sm mono" id="night-start" type="number" min="0" max="23" step="1" value="${Number(cf.night_start ?? 21)}" aria-label="夜间开始">`))
       + (mobile ? section("关于", setRow(`版本 ${esc(st.version || "")}`, "手机版跟着 TestFlight 更新。", "")) : aboutSection());
   } else if (tab === "account") {
     body = sy.shadow ? section("账号", emptyInline("测试版不登录账号")) : section("账号与同步", accountBody(sy));
@@ -2077,7 +2079,7 @@ async function renderSettings() {
     const amap = cf.has_amap_key && cf.has_amap_js ? pill(true, "已存") : cf.has_amap_key ? pill(false, "缺地图 Key") : pill(false, "还没有");
     // 官方服务（模型代理、转写、地图中转）随旧账号体系一起停用：这里只留自备 Key
     body = section("每一项",
-      setRow("模型", `自己的网关 · <span class="mono">${esc(hostOf(cf.gateway))} · ${esc(cf.model_segment || "没填模型")}</span>`, `${pill(!!ks, ks ? "密钥已存" : "没有密钥")}${smallBtn("c-model", "设置")}`)
+      setRow("模型", `摘要 ${esc(cf.model_segment || "未设置")} · 日总结 ${esc(cf.model_daily || cf.model_segment || "未设置")}`, `${pill(!!ks, ks ? "密钥已存" : "没有密钥")}${smallBtn("c-model", "设置")}`)
       + setRow("高德地图", "自己的 Key", `${amap}${smallBtn("c-amap", "设置")}`)
       + setRow("同步", sy.configured ? `坚果云 · <span class="mono">${esc(sy.path || "/Beayy")}</span>` : "没连", smallBtn("c-sync", "设置"))
       );
@@ -2105,6 +2107,12 @@ async function renderSettings() {
       renderSettings();
     };
     on("login", async () => { try { await call("set_login_item", { on: !st.login_item }); } catch (x) { alert(`没改成：${x}`); } renderSettings(); });
+    const saveTiming = async () => {
+      const summary_time = document.getElementById("summary-time")?.value || "06:00";
+      const night_start = Math.max(0, Math.min(23, Number(document.getElementById("night-start")?.value ?? 21)));
+      await saveSome({ summary_time, night_start });
+    };
+    ["summary-time", "night-start"].forEach((id) => { const el = document.getElementById(id); if (el) el.onchange = saveTiming; });
   }
   if (tab === "account" && !sy.shadow) bindAccount();
   if (tab === "projects") bindProjects();
@@ -2191,15 +2199,12 @@ function storageView(d) {
   const L = d.local, C = d.cloud, T = d.transcribe;
   const local = section("本机", setRow("数据目录", `<span class="mono">${esc((L.path || "").replace(/^\/Users\/[^/]+/, "~"))}</span> · 共 ${bytesText(L.total)}`, (S.status && S.status.mobile ? "" : smallBtn("open-dir", "在访达中打开")))
     + table(L.items, [["内容", (r) => esc(r.name)], ["大小", (r) => bytesText(r.bytes), 1], ["留多久", (r) => esc(r.keep)]]), { aside: "全部数据，以这里为准" });
-  const cloud = section("Cloudflare（同步）", C.error ? emptyInline(C.error)
+  const cloud = section("WebDAV（同步）", C.error ? emptyInline(C.error)
     : `<p class="note" style="margin:0 0 var(--space-3)"><span class="mono">${esc(hostOf(C.server))}</span> · 共 ${bytesText(C.total)}</p>`
       + table(C.items, [["内容", (r) => esc(r.name)], ["块数", (r) => numText(r.count), 1], ["大小", (r) => bytesText(r.bytes), 1], ["留多久", (r) => esc(r.keep)]]));
-  const jobs = T.jobs ? Object.entries(T.jobs).map(([k, n]) => `${{ queued: "排队", running: "在转", done: "转好待取", failed: "失败" }[k] || k} ${n}`).join("、") : "";
-  const asr = section("转写服务", T.error ? `<p class="note" style="margin:0"><span class="mono">${esc(hostOf(T.server))}</span></p>${emptyInline(T.error)}`
-    : setRow(`<span class="mono">${esc(hostOf(T.server))}</span>`, `${jobs || "没有你的任务"} · 占 ${bytesText(T.bytes)}`, `<span class="note">${esc(T.keep)}</span>`));
   const repo = section("人生记录仓库", setRow(d.repo ? `<span class="mono">${esc((d.repo.path || "").replace(/^\/Users\/[^/]+/, "~"))}</span>` : "没填",
     d.repo ? `raw/ 共 ${bytesText(d.repo.bytes)} · ${esc(d.repo.keep)}` : "日数据包和日总结的文件夹", smallBtn("repo-edit", "更改")));
-  return local + cloud + asr + repo + `<p class="note">${d.at ? `${hm(new Date(d.at).toISOString())} 取的，开着这一页每分钟更新。` : ""}</p>`;
+  return local + cloud + repo + `<p class="note">${d.at ? `${hm(new Date(d.at).toISOString())} 取的，开着这一页每分钟更新。` : ""}</p>`;
 }
 
 /** 模型：填自己的网关（地址、模型、密钥；地址和模型有默认值，密钥不预填）。官方代理已停用 */
@@ -2207,8 +2212,10 @@ function modelDialog() {
   const cf = S.settings, ks = cf.api_key_source;
   openDialog({
     title: "模型", ok: "保存",
-    body: dlgField("gw", "网关地址", { value: cf.gateway, mono: true, ph: cf.default_gateway, help: "兼容 OpenAI 接口，到 /v1 为止" })
-      + dlgField("md", "模型", { value: cf.model_segment, mono: true, ph: cf.default_model || "比如 gpt-4.1-mini", help: "10 分钟摘要和日总结都用它。" })
+    body: `<p class="note">可配置多个 API：每行一个，格式为 名称 | 地址 | 模型。当前使用第一行。</p>` + dlgField("providers", "API 列表", { value: Array.isArray(cf.model_providers) ? cf.model_providers.map((p) => `${p.name || "API"} | ${p.gateway || ""} | ${p.model || ""}`).join("\n") : "", mono: true, ph: "OpenAI | https://api.openai.com/v1 | gpt-4.1-mini", help: "每行一个命名 API" }) + dlgField("gw", "10 分钟摘要 API 地址", { value: cf.gateway, mono: true, ph: cf.default_gateway, help: "兼容 OpenAI 接口，到 /v1 为止" })
+      + dlgField("md", "10 分钟摘要模型", { value: cf.model_segment, mono: true, ph: cf.default_model || "比如 gpt-4.1-mini", help: "" })
+      + dlgField("dg", "日总结 API 地址", { value: cf.gateway_daily || cf.gateway, mono: true, ph: cf.default_gateway, help: "可与摘要使用不同服务" })
+      + dlgField("dm", "日总结模型", { value: cf.model_daily || cf.model_segment, mono: true, ph: cf.default_model || "比如 gpt-4.1-mini", help: "" })
       + dlgField("key", "密钥", { type: "password", mono: true, ph: ks === "env" ? "在用环境变量里的" : ks ? KEEP : "sk-…", help: "" })
       + (cf.default_gateway ? `<button class="mx-btn mx-btn--text mx-btn--sm" style="align-self:flex-start" id="md-reset">恢复默认地址和模型</button>` : ""),
     onOpen: (el) => {
@@ -2216,10 +2223,13 @@ function modelDialog() {
       if (r) r.onclick = () => { el.querySelector("#gw").value = cf.default_gateway; el.querySelector("#md").value = cf.default_model; };
     },
     submit: async (el) => {
-      const gw = dlgVal(el, "gw").replace(/\/+$/, ""), md = dlgVal(el, "md"), key = dlgVal(el, "key");
+      const gw = dlgVal(el, "gw").replace(/\/+$/, ""), md = dlgVal(el, "md"), dg = dlgVal(el, "dg").replace(/\/+$/, ""), dm = dlgVal(el, "dm"), key = dlgVal(el, "key");
       if (!isUrl(gw)) throw "网关地址要以 https:// 开头，比如 https://api.openai.com/v1";
-      if (!md) throw "填一个模型名。";
-      await saveSome({ model_mode: "custom", gateway: gw, model_segment: md, model_daily: md });
+      if (!md || !dm) throw "请填写两种模型名。";
+      if (dg && !isUrl(dg)) throw "日总结 API 地址要以 https:// 开头。";
+      const model_providers = dlgVal(el, "providers").split("\n").map((line) => { const [name, gateway, model] = line.split("|").map((x) => x.trim()); return { name, gateway, model }; }).filter((p) => p.name && p.gateway && p.model);
+      if (model_providers.length && model_providers.some((p) => !isUrl(p.gateway))) throw "API 列表中的地址要以 https:// 开头。";
+      await saveSome({ model_mode: "custom", model_providers, gateway: gw, gateway_daily: dg || gw, model_segment: md, model_daily: dm });
       if (key) { try { await call("set_api_key", { key }); } catch (x) { throw `地址和模型存好了，密钥没存进去：${x}`; } S.settings = await call("get_settings"); }
       renderSettings();
     },
@@ -2332,7 +2342,7 @@ async function renderOnboarding() {
   if (OB.step === 1) OB.timer = setInterval(async () => { const p = (await call("get_status")).permissions || {}; if (JSON.stringify(p) !== JSON.stringify(perm)) renderOnboarding(); }, 2000);
   const saveModel = async () => {
     const gw = document.getElementById("ob-gw").value.trim(), model = document.getElementById("ob-model").value.trim(), key = document.getElementById("ob-key").value.trim();
-    S.draft = { ...S.draft, model_mode: "custom", gateway: gw, model_segment: model, model_daily: model };
+    S.draft = { ...S.draft, model_mode: "custom", gateway: gw, gateway_daily: gw, model_segment: model, model_daily: model };
     const { has_api_key, api_key_source, ...rest } = S.draft;
     await call("save_settings", { settings: rest });
     if (key) await call("set_api_key", { key });

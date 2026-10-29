@@ -109,7 +109,9 @@ fn set_paused(paused: bool, minutes: Option<i64>, state: tauri::State<'_, Arc<Ap
 fn login_item() -> bool {
     #[cfg(target_os = "macos")]
     return beayy_capture::macos::login_item_enabled();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return std::process::Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy"]).output().map(|o| o.status.success()).unwrap_or(false);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return false;
 }
 
@@ -124,7 +126,14 @@ fn quit_app(app: AppHandle) {
 fn set_login_item(on: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return beayy_capture::macos::set_login_item(on);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let value = format!("\"{}\"", exe.display());
+        let status = if on { std::process::Command::new("reg").args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy", "/t", "REG_SZ", "/d", &value, "/f"]).status() } else { std::process::Command::new("reg").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy", "/f"]).status() };
+        return status.map_err(|e| e.to_string())?.success().then_some(()).ok_or_else(|| "修改 Windows 开机启动失败".to_string());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return if on { Err("这个系统上还不支持".into()) } else { Ok(()) };
 }
 

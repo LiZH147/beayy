@@ -710,6 +710,11 @@ impl Summarizer {
     fn settings(&self) -> (String, String) {
         let raw = self.raw_settings();
         let get = |k: &str, d: &str| raw.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(d).to_string();
+        if let Some(p) = raw.get("model_providers").and_then(Value::as_array).and_then(|a| a.first()) {
+            let gateway = p.get("gateway").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(GATEWAY);
+            let model = p.get("model").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(MODEL);
+            return (gateway.to_string(), model.to_string());
+        }
         (get("gateway", GATEWAY), get("summary_model", MODEL))
     }
 
