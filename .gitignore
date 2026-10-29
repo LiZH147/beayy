@@ -7,3 +7,8 @@ android/app/jniLibs/
 
 # 本机生成的调试签名（要上架就换成自己的，别提交）
 android/debug.keystore
+
+# 本机打包输出
+*.zip
+dist/
+package-stage-*/
