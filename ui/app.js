@@ -599,24 +599,28 @@ function placeDialog(v) {
   });
 }
 
+function clockParts(value, fallback = "21:00") {
+  const m = String(value || fallback).match(/^(\d{1,2})(?::(\d{2}))?/);
+  return { hour: Math.max(0, Math.min(23, Number(m?.[1] ?? fallback.slice(0, 2)))), minute: Math.max(0, Math.min(59, Number(m?.[2] ?? fallback.slice(3, 5)))) };
+}
 function actogram(rows, cur) {
   let html = "";
-  const nightStart = Number((S.settings && S.settings.night_start) ?? 21);
+  const nightStart = clockParts(S.settings && S.settings.night_start);
   for (const [k, x] of rows.entries()) {
-    // 行末：这一晚的分钟数＝当天 21 点以后＋次日 0–5 点（次日没有数据就只算当天）
+    // 行末：这一晚的分钟数＝夜间起点以后＋次日 0–5 点（次日没有数据就只算当天）
     const nx = rows[k + 1] || x.next;
     let late = nx ? [0, 1, 2, 3, 4].reduce((a, h) => a + Math.max(nx.hc[h], nx.hp[h]), 0) : 0;
     html += x.has ? `<a class="d${x.date === cur ? " cur" : ""}" href="#/summary/${x.date}">${short(x.date)}</a>` : `<span class="d">${short(x.date)}</span>`;
     for (let h = 0; h < 24; h++) {
       const c = x.hc[h], p = x.hp[h];
-      if (h >= nightStart) late += Math.max(c, p);
-      html += `<div class="cell${isNight(h) && (c || p) ? " n" : ""}" title="${short(x.date)} ${h}:00 电脑 ${c} 分钟 · 手机 ${p} 分钟"><span style="${shade(c, "--rec-computer")}"></span><span style="${shade(p, "--rec-phone")}"></span></div>`;
+      if (h >= nightStart.hour) late += Math.max(c, p);
+      html += `<div class="cell${h >= nightStart.hour && (c || p) ? " n" : ""}" title="${short(x.date)} ${h}:00 电脑 ${c} 分钟 · 手机 ${p} 分钟"><span style="${shade(c, "--rec-computer")}"></span><span style="${shade(p, "--rec-phone")}"></span></div>`;
     }
     html += `<span class="late">${late > 10 ? late + "m" : ""}</span>`;
   }
   const axis = Array.from({ length: 8 }, (_, i) => `<span style="grid-column:${2 + i * 3}">${i * 3}</span>`).join("");
   return `<div role="img" aria-label="最近 ${rows.length} 天作息图"><div class="acto">${html}</div><div class="acto-axis" aria-hidden="true">${axis}</div></div>
-    <div class="legend"><span><i style="background:var(--rec-computer)"></i>电脑</span><span><i style="background:var(--rec-phone)"></i>手机</span><span><i style="background:var(--rec-night)"></i>熬夜分钟（${nightStart}:00–${(nightStart + 8) % 24}:00）</span></div>`;
+    <div class="legend"><span><i style="background:var(--rec-computer)"></i>电脑</span><span><i style="background:var(--rec-phone)"></i>手机</span><span><i style="background:var(--rec-night)"></i>熬夜分钟（${String(nightStart.hour).padStart(2, "0")}:${String(nightStart.minute).padStart(2, "0")}–05:00）</span></div>`;
 }
 
 // ---------- 状态 ----------
@@ -1245,7 +1249,8 @@ async function renderSummary(arg) {
   const nd = addDays(date, 1);
   const n = dates.includes(nd) ? await call("get_day", { date: nd }) : null;
   const npack = (n && n.pack) || {};
-  const lateC = c.late_sec ?? secsAfter((d && d.live && d.live.spans) || [], date, 21);
+  const nightStart = clockParts(S.settings && S.settings.night_start);
+  const lateC = c.late_sec ?? secsAfter((d && d.live && d.live.spans) || [], date, nightStart.hour);
   const lateP = ph ? ph.late_sec || 0 : pp.late_sec || 0;
   const dawnP = n ? (n.phone ? n.phone.night_sec || 0 : (npack.phone || {}).dawn_sec || 0) : 0;
   const dawnC = n ? hourSecs((n.live && n.live.active_hours) ? n.live : npack.computer).slice(0, 5).reduce((a, b) => a + b, 0) : 0;
@@ -1274,7 +1279,7 @@ async function renderSummary(arg) {
       ${readout("在电脑前", hh(c.active_sec ?? idx.active_sec), "h", c.first ? `${c.first}–${c.last}` : "取不到")}
       ${readout("手机", hh(ph ? ph.total_sec : pp.total_sec ?? idx.phone_sec), "h", ph ? `同步至 ${ymdhm(ph.synced_until)}` : pp.synced_at ? `同步至 ${pp.synced_at}` : "取不到")}
       ${readout("拿起", ph ? ph.pickups : pp.pickups ?? "—", "次", "", false, "按前台空档推算")}
-      ${readout("熬夜", hasNight ? night : "—", "分钟", "21:00–5:00", night > 10)}
+      ${readout("熬夜", hasNight ? night : "—", "分钟", `${String(nightStart.hour).padStart(2, "0")}:${String(nightStart.minute).padStart(2, "0")}–05:00`, night > 10)}
     </div>
     ${sum && sum.note ? `<p class="note" style="margin:var(--space-3) 0 0">${esc(sum.note)}</p>` : ""}
     <div style="margin-top:var(--space-6)">
