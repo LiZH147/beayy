@@ -106,13 +106,38 @@ fn set_paused(paused: bool, minutes: Option<i64>, state: tauri::State<'_, Arc<Ap
     apply_paused(&state, paused);
 }
 
-fn login_item() -> bool {
+/// 开机启动状态：Windows 上要起一个 reg 进程去问，get_status 每次问都太慢，缓存 15 秒
+/// （自己在设置里开关会立刻让缓存失效，所以看到的一定是刚点的结果）
+static LOGIN_ITEM_CACHE: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+
+fn login_item_now() -> bool {
     #[cfg(target_os = "macos")]
     return beayy_capture::macos::login_item_enabled();
     #[cfg(target_os = "windows")]
     return std::process::Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy"]).output().map(|o| o.status.success()).unwrap_or(false);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return false;
+}
+
+fn login_item() -> bool {
+    if let Ok(g) = LOGIN_ITEM_CACHE.lock() {
+        if let Some((at, v)) = *g {
+            if at.elapsed() < Duration::from_secs(15) {
+                return v;
+            }
+        }
+    }
+    let v = login_item_now();
+    if let Ok(mut g) = LOGIN_ITEM_CACHE.lock() {
+        *g = Some((std::time::Instant::now(), v));
+    }
+    v
+}
+
+fn forget_login_item() {
+    if let Ok(mut g) = LOGIN_ITEM_CACHE.lock() {
+        *g = None;
+    }
 }
 
 /// 退出 app（左下角菜单）
@@ -124,6 +149,14 @@ fn quit_app(app: AppHandle) {
 /// 开机自动启动
 #[tauri::command]
 fn set_login_item(on: bool) -> Result<(), String> {
+    let r = set_login_item_now(on);
+    if r.is_ok() {
+        forget_login_item();
+    }
+    r
+}
+
+fn set_login_item_now(on: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return beayy_capture::macos::set_login_item(on);
     #[cfg(target_os = "windows")]
@@ -131,7 +164,8 @@ fn set_login_item(on: bool) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let value = format!("\"{}\"", exe.display());
         let status = if on { std::process::Command::new("reg").args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy", "/t", "REG_SZ", "/d", &value, "/f"]).status() } else { std::process::Command::new("reg").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy", "/f"]).status() };
-        return status.map_err(|e| e.to_string())?.success().then_some(()).ok_or_else(|| "修改 Windows 开机启动失败".to_string());
+        status.map_err(|e| e.to_string())?.success().then_some(()).ok_or_else(|| "修改 Windows 开机启动失败".to_string())?;
+        return Ok(());
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return if on { Err("这个系统上还不支持".into()) } else { Ok(()) };
