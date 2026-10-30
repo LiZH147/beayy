@@ -223,8 +223,7 @@ div.tl-row { grid-template-columns: 92px minmax(0, 1fr); }
 .form .mx-sec + .mx-sec { margin-top: var(--space-6); }
 .form .mx-setting:last-child { border-bottom: 0; }
 .mx-input.setting-time-input { width: 112px; flex: 0 0 112px; }
-.setting-number { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--ink-3); font-size: 13px; }
-.mx-input.setting-hour-input { width: 64px; flex: 0 0 64px; text-align: right; }
+.setting-time-input { width: 112px; flex: 0 0 112px; }
 .mx-input { width: 100%; }
 .mx-input.mono { font: 13px/20px var(--font-mono); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }

@@ -2059,7 +2059,7 @@ async function renderSettings() {
       + section("通用", (mobile ? "" : setRow("开机自动启动", "登录电脑后自动开始记录。", `<button class="mx-switch" role="switch" id="login" aria-checked="${!!st.login_item}" aria-label="开机自动启动"></button>`))
         + setRow("主题", "", `<div class="mx-seg" role="tablist" id="theme">${THEMES.map(([k, v]) => `<button role="tab" aria-selected="${k === theme}" class="${k === theme ? "is-on" : ""}" data-theme="${k}">${v}</button>`).join("")}</div>`))
         + (mobile ? "" : setRow("日总结时间", "每天在这个时间生成日总结。", `<input class="mx-input mono setting-time-input" id="summary-time" type="time" value="${esc(cf.summary_time || "23:30")}" aria-label="日总结时间">`))
-        + (mobile ? "" : setRow("夜间开始", "作息图从这个时间开始统计熬夜。", `<div class="setting-number"><input class="mx-input mono setting-hour-input" id="night-start" type="number" min="0" max="23" step="1" value="${Number(cf.night_start ?? 21)}" aria-label="夜间开始"><span>点</span></div>`))
+        + (mobile ? "" : setRow("夜间开始", "作息图从这个时间开始统计熬夜。", `<input class="mx-input mono setting-time-input" id="night-start" type="time" value="${esc(cf.night_start || "21:00")}" aria-label="夜间开始">`))
       + (mobile ? section("关于", setRow(`版本 ${esc(st.version || "")}`, "手机版跟着 TestFlight 更新。", "")) : aboutSection());
   } else if (tab === "account") {
     body = sy.shadow ? section("账号", emptyInline("测试版不登录账号")) : section("账号与同步", accountBody(sy));
@@ -2108,8 +2108,8 @@ async function renderSettings() {
     };
     on("login", async () => { try { await call("set_login_item", { on: !st.login_item }); } catch (x) { alert(`没改成：${x}`); } renderSettings(); });
     const saveTiming = async () => {
-      const summary_time = document.getElementById("summary-time")?.value || "06:00";
-      const night_start = Math.max(0, Math.min(23, Number(document.getElementById("night-start")?.value ?? 21)));
+      const summary_time = document.getElementById("summary-time")?.value || "23:30";
+      const night_start = document.getElementById("night-start")?.value || "21:00";
       await saveSome({ summary_time, night_start });
     };
     ["summary-time", "night-start"].forEach((id) => { const el = document.getElementById(id); if (el) el.onchange = saveTiming; });
