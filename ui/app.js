@@ -2035,23 +2035,39 @@ const pill = (ok, text) => `<span class="mx-status mx-status--${ok ? "ok" : "war
 async function saveSome(part) {
   await call("save_settings", { settings: part });
   S.settings = await call("get_settings"); S.draft = JSON.parse(JSON.stringify(S.settings));
+  SETTINGS_STATE_AT = 0; // 刚改过设置，下一次重画顺带把状态也刷一遍
 }
 const isUrl = (v) => /^https?:\/\/\S+$/.test(v);
 const KEEP = "已存，留空不改";
+
+/** 切页签先用上次的状态直接画；同步、账号、更新的最新值在后台补一次，变了才重画 */
+let SETTINGS_STATE_AT = 0, SETTINGS_STATE_TOKEN = 0;
+async function refreshSettingsState(tab) {
+  if (Date.now() - SETTINGS_STATE_AT < 3000) return;
+  const token = ++SETTINGS_STATE_TOKEN;
+  const [st, sy, pf, up] = await Promise.all([
+    call("get_status").catch(() => S.status),
+    call("sync_status").catch(() => S.sync),
+    call("get_profile").catch(() => S.profile),
+    TAURI ? call("update_status").catch(() => S.update) : Promise.resolve(S.update),
+  ]);
+  if (token !== SETTINGS_STATE_TOKEN) return;
+  const before = JSON.stringify([S.status, S.sync, S.profile, S.update]);
+  S.status = st || S.status; S.sync = sy || S.sync; S.profile = pf || S.profile; if (TAURI) S.update = up || S.update;
+  SETTINGS_STATE_AT = Date.now();
+  if (before === JSON.stringify([S.status, S.sync, S.profile, S.update])) return; // 没变化就不重画，切页签不闪
+  if (S.page === "settings" && SS.tab === tab && !document.querySelector(".dlg-root")) renderSettings();
+}
 
 async function renderSettings() {
   if (!S.settings) { S.settings = await call("get_settings"); S.draft = JSON.parse(JSON.stringify(S.settings)); }
   // 手机版不采集：没有「记录」页（暂停、不记录的 app、删最近记录都是电脑上的事）
   const tabsHere = S.status && S.status.mobile ? SET_TABS.filter(([k]) => k !== "record") : SET_TABS;
   const tab = tabsHere.some(([k]) => k === SS.tab) ? SS.tab : "general";
-  const sy = await call("sync_status").catch(() => ({}));
-  S.sync = sy;
-  if (tab === "projects") PJ.list = PJ.list || await call("list_projects").catch(() => []);
-  S.profile = await call("get_profile").catch(() => S.profile);
-  S.status = await call("get_status");
-  if (TAURI) S.update = await call("update_status").catch(() => S.update);
+  const sy = S.sync || {};
+  if (tab === "projects" && !PJ.list) PJ.list = await call("list_projects").catch(() => []);
   renderSide();
-  const st = S.status, cf = S.settings;
+  const st = S.status || {}, cf = S.settings;
   const theme = document.documentElement.dataset.theme || "";
   const tabs = `<div class="toolbar"><div class="toolbar-left"><div class="tabs" role="tablist" id="set-tabs">${tabsHere.map(([k, v]) =>
     `<button role="tab" aria-selected="${k === tab}" class="${k === tab ? "is-on" : ""}" data-st="${k}">${v}</button>`).join("")}</div></div></div>`;
@@ -2111,7 +2127,7 @@ async function renderSettings() {
       try { t ? localStorage.setItem("theme", t) : localStorage.removeItem("theme"); } catch (err) {}
       renderSettings();
     };
-    on("login", async () => { try { await call("set_login_item", { on: !st.login_item }); } catch (x) { alert(`没改成：${x}`); } renderSettings(); });
+    on("login", async () => { try { await call("set_login_item", { on: !st.login_item }); } catch (x) { alert(`没改成：${x}`); } SETTINGS_STATE_AT = 0; renderSettings(); });
     const saveTiming = async () => {
       const summary_time = document.getElementById("summary-time")?.value || "23:30";
       const night_start = document.getElementById("night-start")?.value || "21:00";
@@ -2126,7 +2142,7 @@ async function renderSettings() {
       const k = b.dataset.pause;
       if (k === "off") await call("set_paused", { paused: false });
       else await call("set_paused", { paused: true, minutes: k === "on" ? null : k === "morning" ? minutesToMorning() : +k });
-      renderSettings();
+      SETTINGS_STATE_AT = 0; renderSettings();
     }));
     $app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
       const k = b.dataset.del;
@@ -2134,7 +2150,7 @@ async function renderSettings() {
       if (k === "go") {
         const what = SS.deleting; SS.deleting = null;
         SS.deleted = await call("delete_since", what === "today" ? { today: true } : { minutes: +what });
-        return renderSettings();
+        SETTINGS_STATE_AT = 0; return renderSettings();
       }
       SS.deleting = k; SS.deleted = null; renderSettings();
     }));
@@ -2166,6 +2182,8 @@ async function renderSettings() {
     on("c-amap", amapDialog);
     on("c-sync", syncServerDialog);
   }
+  // 上面已经画完，这里才去补最新状态：点页签不会再等这几个调用
+  refreshSettingsState(tab);
 }
 
 /** 手机版设置「通用」里的「这台手机」：定位、手表、用这台 iPhone 录、本人声纹、上传进度（原生做的，经 native_ 命令） */
