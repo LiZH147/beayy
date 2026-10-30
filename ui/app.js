@@ -1413,6 +1413,8 @@ async function renderRules() {
 // ---------- 设备：绑定的电脑和手机，各自的记录状态 ----------
 
 const DS = { open: null, msg: null, err: null, busy: false, account: null, removing: null };
+/** 设备页缓存：列表和状态的时刻／令牌，切到设备页先用上次的值直接画 */
+let DEVICES_AT = 0, DEVICES_TOKEN = 0;
 const DEV_ICON = {
   mac: '<svg class="mx-ico lu" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
   win: '<svg class="mx-ico lu" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
@@ -1423,14 +1425,38 @@ const DEV_ICON = {
 const bytesText = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.round(b / 1e3) + " KB");
 const numText = (n) => Number(n || 0).toLocaleString("en-US");
 
+/** 设备页：画完之后在后台补一次最新列表和状态，变了才重画（点侧栏不会卡在这一步） */
+async function refreshDevicesState() {
+  if (Date.now() - DEVICES_AT < 3000) return;
+  const token = ++DEVICES_TOKEN;
+  const [devs, st, sy] = await Promise.all([
+    call("list_devices").catch(() => DS.devs),
+    call("get_status").catch(() => S.status),
+    call("sync_status").catch(() => S.sync),
+  ]);
+  if (token !== DEVICES_TOKEN) return;
+  const before = JSON.stringify([DS.devs, S.status, S.sync]);
+  if (devs) DS.devs = devs;
+  if (st) S.status = st;
+  if (sy) S.sync = sy;
+  DEVICES_AT = Date.now();
+  if (before === JSON.stringify([DS.devs, S.status, S.sync])) return; // 没变化就不重画
+  if (S.page === "devices" && !DEV.id && !document.querySelector(".dlg-root")) renderDevices();
+}
+
 /** 设备页：照墨线的列表页和设置页——「设备」一组（一台一行，点进去是设备详情页）、「同步」一组（设置行）。
  *  本机缺权限时顶上一条提示 */
 async function renderDevices() {
-  const [devs, st, sy] = await Promise.all([call("list_devices").catch(() => []), call("get_status"), call("sync_status").catch(() => ({}))]);
-  S.status = st; S.sync = sy; renderSide();
+  if (!DS.devs) {
+    // 第一次进设备页：先出一版骨架，点击到出现列表之间不留空白
+    $app.innerHTML = header("设备") + '<div class="reading">' + emptyInline("在看设备……") + "</div>";
+    const [devs, st, sy] = await Promise.all([call("list_devices").catch(() => []), call("get_status").catch(() => S.status), call("sync_status").catch(() => S.sync)]);
+    DS.devs = devs || []; S.status = st || S.status; S.sync = sy || S.sync; DEVICES_AT = Date.now();
+  }
+  const devs = DS.devs, st = S.status || {}, sy = S.sync || {};
+  renderSide();
   // 登录着的设备列表也用改过的名字
   DS.names = Object.fromEntries(devs.filter((d) => d.custom).map((d) => [d.id, d.name]));
-  DS.devs = devs;
   const perm = st.permissions || {};
   const me = devs.find((d) => d.this);
   const missing = [["accessibility", "辅助功能"], ["input_monitoring", "输入监控"], ["full_disk_access", "完全磁盘访问"]].filter(([k]) => perm[k] === false).map(([, n]) => n);
@@ -1448,6 +1474,7 @@ async function renderDevices() {
   bindSync();
   // 同步跑着、或者「立即同步」还在冷却里：每 2 秒刷这一张卡片（只是本地命令，不发网络请求）
   if (sy.running || DS.busy || sy.manual_wait > 0) pollSync();
+  refreshDevicesState();
 }
 
 /** 设备一行下面那句状态 */
@@ -1485,7 +1512,7 @@ const DEV = { id: null, tab: "overview", events: [], more: false, type: "all", l
 async function renderDevice(id, tab) {
   if (DEV.id !== id) { DEV.events = []; DEV.more = false; DEV.type = "all"; DEV.open = new Set(); DEV.err = null; }
   DEV.id = id; DEV.tab = tab === "events" ? "events" : "overview";
-  const [devs, st] = await Promise.all([DS.devs ? Promise.resolve(DS.devs) : call("list_devices").catch(() => []), call("get_status")]);
+  const [devs, st] = await Promise.all([DS.devs ? Promise.resolve(DS.devs) : call("list_devices").catch(() => []), S.status ? Promise.resolve(S.status) : call("get_status").catch(() => ({}))]);
   S.status = st; renderSide();
   const d = devs.find((x) => x.id === id);
   if (!d) { location.hash = "#/devices"; return; }
