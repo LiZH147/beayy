@@ -250,7 +250,7 @@ const dlgVal = (el, id) => { const x = el.querySelector("#" + id); return x ? x.
 // ---------- 人生记录：读数、一天的形状、作息图 ----------
 
 const shade = (min, v) => (min ? `background:color-mix(in srgb, var(${v}) ${Math.round(30 + (Math.min(min, 60) / 60) * 70)}%, var(--rec-track))` : "");
-const isNight = (h) => h >= 21 || h < 5;
+const isNight = (h, start = 21) => h >= start || h < 5;
 
 /** 读数：标签、数值、单位、下面一行小字；tip 是悬停提示（墨线：读数不配解释文字，要解释放悬停） */
 function readout(k, v, unit, caption = "", over = false, tip = "") {
@@ -614,7 +614,7 @@ function actogram(rows, cur) {
     for (let h = 0; h < 24; h++) {
       const c = x.hc[h], p = x.hp[h];
       if (h >= nightStart.hour) late += Math.max(c, p);
-      html += `<div class="cell${h >= nightStart.hour && (c || p) ? " n" : ""}" title="${short(x.date)} ${h}:00 电脑 ${c} 分钟 · 手机 ${p} 分钟"><span style="${shade(c, "--rec-computer")}"></span><span style="${shade(p, "--rec-phone")}"></span></div>`;
+      html += `<div class="cell${isNight(h, nightStart.hour) && (c || p) ? " n" : ""}" title="${short(x.date)} ${h}:00 电脑 ${c} 分钟 · 手机 ${p} 分钟"><span style="${shade(c, "--rec-computer")}"></span><span style="${shade(p, "--rec-phone")}"></span></div>`;
     }
     html += `<span class="late">${late > 10 ? late + "m" : ""}</span>`;
   }
