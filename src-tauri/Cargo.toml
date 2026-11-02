@@ -25,6 +25,10 @@ sha2 = "0.10"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 
+# Windows 开机启动项：直接读写注册表，不起 reg.exe（起进程会闪终端窗口）
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.56"
+
 # 分平台：电脑用系统证书库（native-tls：Windows SChannel、macOS Security 框架，不用编 C）；
 # Android 上没有 native-tls（那套要 OpenSSL），换 rustls + 打包进去的根证书。配置在 beayy_core::tls()
 [target.'cfg(not(target_os = "android"))'.dependencies]

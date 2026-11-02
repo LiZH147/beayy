@@ -106,37 +106,71 @@ fn set_paused(paused: bool, minutes: Option<i64>, state: tauri::State<'_, Arc<Ap
     apply_paused(&state, paused);
 }
 
-/// 开机启动状态：Windows 上要起一个 reg 进程去问，get_status 每次问都太慢，缓存 15 秒
-/// （自己在设置里开关会立刻让缓存失效，所以看到的一定是刚点的结果）
-static LOGIN_ITEM_CACHE: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
-
-fn login_item_now() -> bool {
+/// 开机启动状态：Windows 上直接读注册表。以前用 reg.exe 起子进程去问，
+/// 每次都会闪一个终端窗口（Windows 终端接管了控制台），所以这里一个进程都不起。
+fn login_item() -> bool {
     #[cfg(target_os = "macos")]
     return beayy_capture::macos::login_item_enabled();
     #[cfg(target_os = "windows")]
-    return std::process::Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy"]).output().map(|o| o.status.success()).unwrap_or(false);
+    return windows_run_key::get();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return false;
 }
 
-fn login_item() -> bool {
-    if let Ok(g) = LOGIN_ITEM_CACHE.lock() {
-        if let Some((at, v)) = *g {
-            if at.elapsed() < Duration::from_secs(15) {
-                return v;
-            }
-        }
-    }
-    let v = login_item_now();
-    if let Ok(mut g) = LOGIN_ITEM_CACHE.lock() {
-        *g = Some((std::time::Instant::now(), v));
-    }
-    v
-}
+/// HKCU\...\CurrentVersion\Run 里那条 Beayy：读、写、删都走注册表 API
+#[cfg(target_os = "windows")]
+mod windows_run_key {
+    use winreg::enums::HKEY_CURRENT_USER;
 
-fn forget_login_item() {
-    if let Ok(mut g) = LOGIN_ITEM_CACHE.lock() {
-        *g = None;
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE: &str = "Beayy";
+
+    fn read(name: &str) -> bool {
+        let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN) else {
+            return false;
+        };
+        key.get_value::<String, _>(name).map(|v| !v.trim().is_empty()).unwrap_or(false)
+    }
+
+    fn write(name: &str, on: bool) -> Result<(), String> {
+        let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hkcu.create_subkey(RUN).map_err(|e| format!("打不开开机启动项：{e}"))?;
+        if !on {
+            return match key.delete_value(name) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("改不了开机启动：{e}")),
+            };
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let value = format!("\"{}\"", exe.display());
+        key.set_value(name, &value).map_err(|e| format!("改不了开机启动：{e}"))
+    }
+
+    pub fn get() -> bool {
+        read(VALUE)
+    }
+
+    pub fn set(on: bool) -> Result<(), String> {
+        write(VALUE, on)
+    }
+
+    /// 调试用：拿一个临时值名跑一遍「写→读→删→再读」，不碰真正的启动项
+    pub fn selftest() -> serde_json::Value {
+        const TMP: &str = "BeayySelfTest";
+        let wrote = write(TMP, true);
+        let read_back = read(TMP);
+        let removed = write(TMP, false);
+        let read_gone = read(TMP);
+        serde_json::json!({
+            "write": wrote.is_ok(),
+            "write_err": wrote.err(),
+            "read_back": read_back,
+            "remove": removed.is_ok(),
+            "remove_err": removed.err(),
+            "read_after_remove": read_gone,
+            "login_item": get(),
+        })
     }
 }
 
@@ -149,24 +183,10 @@ fn quit_app(app: AppHandle) {
 /// 开机自动启动
 #[tauri::command]
 fn set_login_item(on: bool) -> Result<(), String> {
-    let r = set_login_item_now(on);
-    if r.is_ok() {
-        forget_login_item();
-    }
-    r
-}
-
-fn set_login_item_now(on: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return beayy_capture::macos::set_login_item(on);
     #[cfg(target_os = "windows")]
-    {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let value = format!("\"{}\"", exe.display());
-        let status = if on { std::process::Command::new("reg").args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy", "/t", "REG_SZ", "/d", &value, "/f"]).status() } else { std::process::Command::new("reg").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Beayy", "/f"]).status() };
-        status.map_err(|e| e.to_string())?.success().then_some(()).ok_or_else(|| "修改 Windows 开机启动失败".to_string())?;
-        return Ok(());
-    }
+    return windows_run_key::set(on);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return if on { Err("这个系统上还不支持".into()) } else { Ok(()) };
 }
@@ -394,6 +414,17 @@ fn main() {
             Some("test_model") => json!(tauri::async_runtime::block_on(data::test_model()).map(|_| "通了".to_string()).unwrap_or_else(|e| e)),
             Some("amap_search") => amap::amap_search(args.get(3).cloned().unwrap_or_default(), Some(32.0475), Some(118.9215)).map(|v| json!(v.len())).unwrap_or_else(|e| json!({ "error": e })),
             Some("amap_js") => tauri::async_runtime::block_on(amap::amap_js_config()).as_object().map(|o| json!(o.keys().collect::<Vec<_>>())).unwrap_or(json!(null)),
+            Some("login_item") => json!({ "login_item": login_item() }),
+            Some("login_item_selftest") => {
+                #[cfg(target_os = "windows")]
+                {
+                    windows_run_key::selftest()
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    json!({ "error": "只有 Windows 用注册表存开机启动" })
+                }
+            }
             Some("sync_usage") => json!({"disabled": true, "error": "用量统计走旧账号体系，已停用"}),
             Some("ticket") => json!({"error": "转写票据已停用"}),
             _ => json!({"error": "用法：--dump list_days|get_day 日期|get_settings|get_rules|place_stats"}),
