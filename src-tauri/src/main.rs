@@ -415,6 +415,14 @@ fn main() {
             Some("amap_search") => amap::amap_search(args.get(3).cloned().unwrap_or_default(), Some(32.0475), Some(118.9215)).map(|v| json!(v.len())).unwrap_or_else(|e| json!({ "error": e })),
             Some("amap_js") => tauri::async_runtime::block_on(amap::amap_js_config()).as_object().map(|o| json!(o.keys().collect::<Vec<_>>())).unwrap_or(json!(null)),
             Some("login_item") => json!({ "login_item": login_item() }),
+            Some("summary_status") => data::summary_status(),
+            // 手动跑一轮摘要（调试用）：看它到底卡在哪一段、有没有把失败次数记下来
+            Some("summary_run") => {
+                let sm = beayy_summary::Summarizer::new(data_root());
+                let mut lines: Vec<String> = Vec::new();
+                let written = sm.run(&[], |l| lines.push(l));
+                json!({ "written": written, "lines": lines, "status": sm.summary_status() })
+            }
             Some("login_item_selftest") => {
                 #[cfg(target_os = "windows")]
                 {
@@ -441,7 +449,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_status, phone_read_now, set_paused, set_login_item, quit_app, open_permission, open_data_dir, dev_report,
             data::list_days, data::get_day, data::get_rules, data::save_rules,
-            data::get_settings, data::save_settings, storage::storage_stats, data::llm_status, data::set_api_key, data::set_relay_token, data::delete_since, data::list_devices, data::rename_device, data::set_place_label, data::recent_events, data::set_place_pick, data::clear_place_pick, data::list_place_labels, data::place_stats, data::edit_place_label, amap::set_amap_key, amap::amap_around, amap::amap_search, amap::amap_map, amap::amap_js_config, amap::set_amap_js, icons::get_icons, daily::generate_daily, data::test_model,
+            data::get_settings, data::save_settings, storage::storage_stats, data::llm_status, data::set_api_key, data::set_relay_token, data::delete_since, data::list_devices, data::rename_device, data::set_place_label, data::recent_events, data::set_place_pick, data::clear_place_pick, data::list_place_labels, data::place_stats, data::edit_place_label, amap::set_amap_key, amap::amap_around, amap::amap_search, amap::amap_map, amap::amap_js_config, amap::set_amap_js, icons::get_icons, daily::generate_daily, data::test_model, data::summary_status,
             data::get_profile, data::save_profile, data::list_projects, data::merge_project, data::set_project_domain,
             sync::sync_status, sync::sync_now, sync::sync_connect, sync::sync_disconnect, sync::sync_backfill,
             update::update_status, update::update_check, update::update_apply

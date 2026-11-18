@@ -1763,6 +1763,13 @@ pub async fn test_model() -> Result<(), String> {
     beayy_summary::Summarizer::new(default_root()).ask("只返回一个 JSON 对象：{\"ok\": true}", "测试连接").map(|_| ())
 }
 
+/// 摘要最近一次跑的情况：成功没有、哪一段出的错、还差几段没写成。
+/// 模型地址连不上时界面要能说清楚「为什么没有内容」，而不是一片空白。
+#[cfg_attr(not(beayy_mobile), tauri::command)]
+pub fn summary_status() -> Value {
+    beayy_summary::Summarizer::new(default_root()).summary_status()
+}
+
 /// 还没做过首次引导（主窗口启动时直接打开）
 pub fn needs_onboarding() -> bool {
     !read_settings_raw().get("onboarded").and_then(Value::as_bool).unwrap_or(false)

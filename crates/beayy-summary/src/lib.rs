@@ -39,6 +39,11 @@ pub const IDLE_TITLE: &str = "不在电脑前";
 const IDLE_TEXT: &str = "这 10 分钟没有键鼠操作（离开、锁屏或睡眠）。";
 const NOISE: &[&str] = &["app.launch", "permission.changed", "permission.requested", "tap.started", "app.quit", "app.paused", "app.resumed", "relay.sync", "relay.error"];
 // 时长（同 脚本/beayy时长.py）
+/// 同一个分段连着失败几次就先跳过一会儿：某一段卡住不该把后面的分段全堵死
+const RETRY_SKIP_AFTER: u64 = 3;
+/// 跳过多后再补（分钟）
+const RETRY_COOLDOWN_MIN: i64 = 30;
+
 const IDLE_THRESHOLD: i64 = 180;
 const MAX_GAP: i64 = 180;
 const POINT_TYPES: &[&str] = &["app.activated", "window.changed", "heartbeat", "ui.text", "app.launch"];
@@ -109,6 +114,14 @@ pub struct Summarizer {
 
 fn seg_start(name: &str) -> DateTime<Utc> {
     NaiveDateTime::parse_from_str(name, "%Y-%m-%dT%H-%M-%SZ").map(|t| t.and_utc()).unwrap_or_default()
+}
+
+/// 网络层出错（解析不了主机、连不上、超时、证书）：这一轮别再把后面的分段挨个试一遍
+fn transport_error(e: &str) -> bool {
+    let low = e.to_lowercase();
+    ["io:", "dns", "connect", "connection", "timed out", "timeout", "tls", "refused", "unreachable", "network", "proxy"]
+        .iter()
+        .any(|k| low.contains(k))
 }
 
 fn hms(t: DateTime<Utc>) -> String {
@@ -925,16 +938,68 @@ impl Summarizer {
         self.build_pack(name, &events, &names).0
     }
 
+    // ---------- 失败重试与状态：界面靠它解释「为什么没有内容」 ----------
+
+    fn retry_file(&self) -> PathBuf {
+        self.root.join("summary_retry.json")
+    }
+
+    fn status_file(&self) -> PathBuf {
+        self.root.join("logs").join("summary_status.json")
+    }
+
+    fn read_retry(&self) -> Map<String, Value> {
+        fs::read_to_string(self.retry_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn write_retry(&self, m: &Map<String, Value>) {
+        if let Ok(t) = serde_json::to_string_pretty(m) {
+            let _ = fs::write(self.retry_file(), t);
+        }
+    }
+
+    /// 这一段还没到「晾一晾」的时候吗：连着失败够次数、且最后一次失败还在冷却里
+    fn cooling(&self, m: &Map<String, Value>, name: &str, now: DateTime<Utc>) -> bool {
+        let Some(e) = m.get(name) else { return false };
+        if e.get("fails").and_then(Value::as_u64).unwrap_or(0) < RETRY_SKIP_AFTER {
+            return false;
+        }
+        let at = e.get("at").and_then(Value::as_str).and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&Utc));
+        at.map(|t| now - t < Duration::minutes(RETRY_COOLDOWN_MIN)).unwrap_or(false)
+    }
+
+    fn note_fail(&self, m: &mut Map<String, Value>, name: &str, now: DateTime<Utc>) -> u64 {
+        let fails = m.get(name).and_then(|e| e.get("fails")).and_then(Value::as_u64).unwrap_or(0) + 1;
+        m.insert(name.to_string(), json!({ "fails": fails, "at": now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }));
+        fails
+    }
+
+    /// 最近一次跑的情况：成功没有、哪一段出的错、还差几段没写成
+    pub fn summary_status(&self) -> Value {
+        fs::read_to_string(self.status_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({}))
+    }
+
+    fn write_status(&self, v: &Value) {
+        let p = self.status_file();
+        if let Some(dir) = p.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if let Ok(t) = serde_json::to_string_pretty(v) {
+            let _ = fs::write(p, t);
+        }
+    }
+
     /// 写摘要。`pick` 为空＝本机记过、已结束、还没写过的分段（同步来的别的电脑的分段由那台自己写，免得重复调模型）；
     /// 指定分段名时已写过的也重写。每段一行日志交给 `log`。
     pub fn run(&self, pick: &[String], mut log: impl FnMut(String)) -> usize {
         let names = self.segment_names();
         let now = Utc::now();
         let mine = self.devices().join(beayy_core::local_device()).join("segments");
+        let unwritten = |n: &String| self.existing(n).is_empty() && mine.join(n.as_str()).join("events.jsonl").is_file();
         let todo: Vec<String> = if pick.is_empty() {
             names
                 .iter()
-                .filter(|n| seg_start(n) + Duration::minutes(10) <= now && self.existing(n).is_empty() && mine.join(n.as_str()).join("events.jsonl").is_file())
+                .filter(|n| seg_start(n) + Duration::minutes(10) <= now && unwritten(n))
                 .filter(|n| !self.speech_pending(seg_start(n) + Duration::minutes(10), now))
                 .cloned()
                 .collect()
@@ -943,8 +1008,14 @@ impl Summarizer {
         };
         let _ = fs::create_dir_all(self.out_dir());
         let known = self.known_projects();
+        let mut retry = self.read_retry();
         let mut written = 0;
+        let mut last_err: Option<(String, String)> = None;
         for name in todo {
+            // 这一段最近连着失败：先跳过，让后面的分段照常写，过一阵再回头补它
+            if self.cooling(&retry, &name, now) {
+                continue;
+            }
             let events = self.load_own(&name);
             let (pack, apps, active) = self.build_pack(&name, &events, &names);
             if !events.iter().any(|e| !NOISE.contains(&ty(e))) {
@@ -980,12 +1051,39 @@ impl Summarizer {
                     }
                 }
                 Err(e) => {
-                    // 和 Python 版一样：模型失败就停，下一轮再补
-                    log(format!("{name}：{e}"));
-                    break;
+                    let n = self.note_fail(&mut retry, &name, now);
+                    // 同一句话只记一次（第一次失败、以及转为「先跳过」时），免得日志被刷满
+                    if n == 1 {
+                        log(format!("{name}：{e}"));
+                    } else if n == RETRY_SKIP_AFTER {
+                        log(format!("{name}：连着 {n} 次没写成（{e}），先跳过 {RETRY_COOLDOWN_MIN} 分钟，其余分段照常写"));
+                    }
+                    let transport = transport_error(&e);
+                    last_err = Some((name.clone(), e));
+                    if transport {
+                        break; // 网络层不通（解析不了、连不上、超时）：后面的分段这一轮也别挨个试了
+                    }
                 }
             }
         }
+        self.write_retry(&retry);
+        // 还剩多少段没写成摘要：界面拿这个数解释「为什么没有内容」
+        let pending = names
+            .iter()
+            .filter(|n| seg_start(n) + Duration::minutes(10) <= now && unwritten(n))
+            .count();
+        let (ok, seg, err) = match &last_err {
+            Some((s, e)) => (false, json!(s), json!(e)),
+            None => (true, Value::Null, Value::Null),
+        };
+        self.write_status(&json!({
+            "at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "ok": ok,
+            "written": written,
+            "pending": pending,
+            "segment": seg,
+            "error": err,
+        }));
         written
     }
 }
@@ -1546,5 +1644,50 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         assert!(!act.spans.is_empty(), "没算出在电脑前的时间");
         assert_eq!(act.windows.first().map(|w| w.2.as_str()), Some("msedge"));
+    }
+
+    /// 网络层错误（解析不了主机、超时）要认出来：这一轮就别把后面的分段挨个试一遍
+    #[test]
+    fn transport_errors_recognised() {
+        assert!(transport_error("模型调用失败：io: 不知道这样的主机。 (os error 11001)"));
+        assert!(transport_error("模型调用失败：timed out"));
+        assert!(transport_error("模型调用失败：Connection refused"));
+        assert!(!transport_error("模型没返回 JSON：随便说了一句话"));
+    }
+
+    /// 连着失败够次数就先进冷却：某一段坏了不该把后面的分段全堵死
+    #[test]
+    fn failed_segment_cools_down() {
+        let root = std::env::temp_dir().join(format!("beayy-retrytest-{}", std::process::id()));
+        let s = Summarizer::new(root.clone());
+        let now = Utc::now();
+        let mut m = Map::new();
+        // 前两次失败照常重试
+        assert_eq!(s.note_fail(&mut m, "seg-a", now), 1);
+        assert_eq!(s.note_fail(&mut m, "seg-a", now), 2);
+        assert!(!s.cooling(&m, "seg-a", now), "还没到次数，不该跳过");
+        // 第三次之后进入冷却
+        assert_eq!(s.note_fail(&mut m, "seg-a", now), 3);
+        assert!(s.cooling(&m, "seg-a", now), "连着失败三次就该先跳过");
+        assert!(s.cooling(&m, "seg-a", now + Duration::minutes(RETRY_COOLDOWN_MIN - 1)));
+        // 冷却过了再重试
+        assert!(!s.cooling(&m, "seg-a", now + Duration::minutes(RETRY_COOLDOWN_MIN + 1)));
+        // 别的分段不受影响
+        assert!(!s.cooling(&m, "seg-b", now));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 状态文件要能给界面读出「最近一次跑成没跑成、还差几段」
+    #[test]
+    fn status_round_trip() {
+        let root = std::env::temp_dir().join(format!("beayy-statustest-{}", std::process::id()));
+        let s = Summarizer::new(root.clone());
+        assert_eq!(s.summary_status(), json!({}), "还没跑过时是空的");
+        s.write_status(&json!({"ok": false, "pending": 3, "error": "模型调用失败：io"}));
+        let v = s.summary_status();
+        assert_eq!(v["ok"], json!(false));
+        assert_eq!(v["pending"], json!(3));
+        assert_eq!(v["error"], json!("模型调用失败：io"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

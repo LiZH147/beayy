@@ -627,11 +627,18 @@ function actogram(rows, cur) {
 
 const S = { days: [], status: null, page: "today", rules: null, settings: null, draft: null };
 
+/** 摘要最近跑成没跑成：模型地址连不上时，今天的活动内容会是空的，得说清楚原因 */
+async function loadSummaryStatus() {
+  S.summary = await call("summary_status").catch(() => S.summary);
+}
+
 async function boot() {
   [S.days, S.status, S.sync, S.profile] = await Promise.all([call("list_days"), call("get_status"), call("sync_status").catch(() => ({})), call("get_profile").catch(() => ({ name: "我" }))]);
   renderSide();
+  loadSummaryStatus();
   loadUpdate();
   setInterval(loadUpdate, 10 * 60 * 1000);
+  setInterval(loadSummaryStatus, 10 * 60 * 1000);
 }
 
 function renderSide() {
@@ -830,8 +837,13 @@ async function renderToday() {
     : emptyInline(tab === "watch" ? "今天还没有对话" : "今天还没有记录");
 
   // 照 Claude 自定义页：标题单独一行；页签和右边的控件（同步时刻、翻日期）同一行
+  // 模型地址连不上 / 解析不了时，活动内容会一直是空的：在页面顶上直接说清楚，别让人以为程序坏了
+  const ss = S.summary || {},
+    ssStale = ss.ok === false && ss.at && Date.now() - Date.parse(ss.at) < 6 * 3600e3,
+    ssWhy = ssStale ? String(ss.error || "").slice(0, 120) : "",
+    summaryNotice = ssStale ? `<div class="mx-notice"><span>摘要没在更新${ss.pending ? `，还有 ${ss.pending} 段没写` : ""}${ssWhy ? ` · ${esc(ssWhy)}` : ""}</span><a class="mx-btn mx-btn--secondary mx-btn--sm" href="#/settings">检查模型</a></div>` : "";
   $app.innerHTML = header(past ? short(today) : "今天") + toolbar
-    + `<div class="reading">${view === "timeline" ? timeline : view === "places" ? placesView : overview}</div>`;
+    + `<div class="reading">${summaryNotice}${view === "timeline" ? timeline : view === "places" ? placesView : overview}</div>`;
   // 地图视图铺满窗口（不受阅读宽度限制）
   $app.classList.toggle("wide", view === "places" && pview === "map");
   if (view === "places" && pview === "map" && visits.length) drawLiveMap(visits, today, PL_SEL.date === today ? PL_SEL.i : null);
