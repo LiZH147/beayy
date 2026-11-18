@@ -29,6 +29,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 const PRODUCT: &str = "Be Authentic. Your Yesterdays.";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const PHONE_EVERY: Duration = Duration::from_secs(300);
 /// 手表对话、iPhone 停留点：每 2 分钟一轮（账号同步的列表接口便宜，停留点早点到）
 /// 停留点和配置那一轮：坚果云限 600 次请求/30 分钟，2 分钟一轮会把额度点光，改成 1 小时
@@ -214,9 +215,12 @@ fn dev_report(name: String, text: String) {
 
 #[tauri::command]
 fn open_permission(kind: String) {
-    // 屏幕使用时间（iCloud 跨设备共享）不是权限，但也在系统设置里：「怎么设置」弹层用
+    // 屏幕使用时间（iCloud 跨设备共享）不是权限，但也在系统设置里：「怎么设置」弹层用；只有 macOS 有这一项
     if kind == "screentime" {
+        #[cfg(target_os = "macos")]
         let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.Screen-Time-Settings.extension").spawn();
+        #[cfg(not(target_os = "macos"))]
+        let _ = kind;
         return;
     }
     beayy_capture::open_permission(&kind);
@@ -232,7 +236,17 @@ fn phone_read_now() {
 
 #[tauri::command]
 fn open_data_dir() {
-    let _ = std::process::Command::new("/usr/bin/open").arg(data_root()).spawn();
+    open_path(&data_root());
+}
+
+/// 用系统的默认方式打开一个目录或文件：macOS 是 open，Windows 是资源管理器
+fn open_path(p: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg(p).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(p).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = p;
 }
 
 fn open_main(app: &AppHandle) {
@@ -255,14 +269,22 @@ fn open_main(app: &AppHandle) {
 }
 
 fn permission_line() -> String {
-    let p = beayy_capture::permissions();
-    let mark = |b: bool| if b { "✓" } else { "✗" };
-    format!(
-        "辅助功能 {} · 输入监控 {} · 完全磁盘访问 {}",
-        mark(p.accessibility),
-        mark(p.input_monitoring),
-        mark(p.full_disk_access)
-    )
+    #[cfg(target_os = "macos")]
+    {
+        let p = beayy_capture::permissions();
+        let mark = |b: bool| if b { "✓" } else { "✗" };
+        return format!(
+            "辅助功能 {} · 输入监控 {} · 完全磁盘访问 {}",
+            mark(p.accessibility),
+            mark(p.input_monitoring),
+            mark(p.full_disk_access)
+        );
+    }
+    // Windows 没有辅助功能、输入监控这些系统授权，只有键鼠钩子装没装上
+    #[cfg(target_os = "windows")]
+    return format!("键鼠监听 {}（Windows 不需要系统授权）", if capturing() { "✓" } else { "✗" });
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    return "键鼠监听".to_string();
 }
 
 /// 菜单栏图标旁的「!」：缺权限或监听没装上
@@ -498,15 +520,18 @@ fn main() {
             // 菜单栏：标志模板图（系统按深浅色菜单栏自动反色）＋菜单
             let title = MenuItem::with_id(app, "title", if shadow_mode() { "Beayy 测试版（数据写影子目录，不算正式记录）".to_string() } else { PRODUCT.into() }, false, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "打开 Beayy", true, None::<&str>)?;
-            let perm = MenuItem::with_id(app, "perm", permission_line(), true, None::<&str>)?;
+            // Windows 没有系统授权可开，这一项只显示键鼠监听状态，点了也没东西可开
+            let perm = MenuItem::with_id(app, "perm", permission_line(), cfg!(target_os = "macos"), None::<&str>)?;
             let tap = MenuItem::with_id(app, "tap", "键鼠监听：启动中", false, None::<&str>)?;
+            // iPhone 的屏幕使用时间只存在 macOS 的 iCloud 里：别的系统这条只是说明，不做同步
+            #[cfg(target_os = "macos")]
             let phone = MenuItem::with_id(app, "phone", "iPhone：读取中", false, None::<&str>)?;
+            #[cfg(not(target_os = "macos"))]
+            let phone = MenuItem::with_id(app, "phone", "iPhone 屏幕使用时间：只在 macOS 版可用", false, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "暂停记录", true, None::<&str>)?;
             let data = MenuItem::with_id(app, "data", "打开数据目录", true, None::<&str>)?;
-            #[cfg(target_os = "macos")]
-            let login = CheckMenuItem::with_id(app, "login", "开机自动启动", true, beayy_capture::macos::login_item_enabled(), None::<&str>)?;
-            #[cfg(not(target_os = "macos"))]
-            let login = CheckMenuItem::with_id(app, "login", "开机自动启动", false, false, None::<&str>)?;
+            // 两个系统都能开机自启：macOS 用登录项，Windows 用 HKCU\...\Run
+            let login = CheckMenuItem::with_id(app, "login", "开机自动启动", true, login_item(), None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
@@ -540,10 +565,9 @@ fn main() {
                             apply_paused(&s, p);
                         }
                     }
-                    #[cfg(target_os = "macos")]
                     "login" => {
-                        let on = !beayy_capture::macos::login_item_enabled();
-                        if let Err(err) = beayy_capture::macos::set_login_item(on) {
+                        let on = !login_item();
+                        if let Err(err) = set_login_item(on) {
                             if let Some(s) = app.try_state::<Arc<AppState>>() {
                                 s.log.write("login_item.error", fields! {"error" => err}, None);
                             }
@@ -555,9 +579,12 @@ fn main() {
                 .build(app)?;
 
             // 后台：iPhone 每 5 分钟同步一次（完全磁盘访问刚给上时立刻同步）；菜单上的状态每 5 秒刷新
+            // 只有 macOS 读得到 iCloud 里的屏幕使用时间，所以这条线程只在 macOS 上开
+            let phone_now = Arc::new(AtomicBool::new(false));
+            #[cfg(target_os = "macos")]
+            {
             let st = state.clone();
             let phone_item = phone.clone();
-            let phone_now = Arc::new(AtomicBool::new(false));
             let phone_now2 = phone_now.clone();
             std::thread::spawn(move || loop {
                 let notes = st.phone.lock().unwrap().sync(&root);
@@ -575,6 +602,7 @@ fn main() {
                     waited += Duration::from_secs(1);
                 }
             });
+            }
             // 后台：停留点和配置每小时一轮（录音转写那条链路已停用；没连网盘、没设置就什么都不做）
             let st = state.clone();
             let relay_root = data_root();
@@ -630,8 +658,7 @@ fn main() {
                     }
                     let paused = st.paused.load(Ordering::Relaxed);
                     let _ = pause.set_text(if paused { "继续记录" } else { "暂停记录" });
-                    #[cfg(target_os = "macos")]
-                    let _ = login.set_checked(beayy_capture::macos::login_item_enabled());
+                    let _ = login.set_checked(login_item());
                     if let Some(tray) = handle.tray_by_id("main") {
                         let _ = tray.set_title(if tray_ok() { None } else { Some("!") });
                     }

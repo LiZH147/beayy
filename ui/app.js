@@ -70,6 +70,8 @@ const pad2 = (n) => String(n).padStart(2, "0");
 const toDate = (d) => { const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd); };
 const weekday = (d) => "周" + "日一二三四五六"[toDate(d).getDay()];
 const short = (d) => `${d.slice(5)} ${weekday(d)}`;
+/** 路径缩短给人看：/Users/me/x 和 C:\\Users\\me\\x 都写成 ~/x */
+const shortPath = (p) => String(p || "").replace(/^\/Users\/[^/]+/, "~").replace(/^[A-Za-z]:\\Users\\[^\\]+/, "~");
 const localDay = (t = new Date()) => `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
 const hm = (iso) => { if (!iso) return ""; const t = new Date(iso); return `${pad2(t.getHours())}:${pad2(t.getMinutes())}`; };
 const mdhm = (iso) => { if (!iso) return ""; const t = new Date(iso); return `${pad2(t.getMonth() + 1)}-${pad2(t.getDate())} ${hm(iso)}`; };
@@ -220,8 +222,8 @@ function openDialog({ title, body, ok, okClass = "primary", busy, cancel = "取�
   root.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (e.key === "Escape") { if (cancelable()) closeDialog(); return; }
-    // 单行输入框里回车、任何地方 ⌘↩ 都等于点主按钮；输入法选字时的回车不算
-    if (e.key === "Enter" && !e.isComposing && (e.metaKey || e.target.tagName === "INPUT")) { e.preventDefault(); d.go(); return; }
+    // 单行输入框里回车、任何地方 ⌘↩（Windows 是 Ctrl+Enter）都等于点主按钮；输入法选字时的回车不算
+    if (e.key === "Enter" && !e.isComposing && (e.metaKey || e.ctrlKey || e.target.tagName === "INPUT")) { e.preventDefault(); d.go(); return; }
     if (e.key === "Tab") {
       const fs = [...el.querySelectorAll("button:not(:disabled), input:not([hidden]), textarea, [tabindex='0']")];
       if (!fs.length) return;
@@ -716,8 +718,10 @@ function renderMeMenu() {
   const menu = document.getElementById("me-menu");
   if (!menu) return;
   const st = S.status || {};
-  menu.innerHTML = `<div class="mx-menu-group">${esc((S.sync && S.sync.user) || (st.device || "").replace(/^mac-/, "Mac · "))}</div>
-    <button role="menuitem" data-me="settings">${MI.gear}设置<span class="mx-menu-val">⌘,</span></button>
+  // 这台机器的名字：mac-xxx 叫「Mac · xxx」，win-xxx 叫「Windows · xxx」
+  const dev = st.device || "", friendly = dev.startsWith("win-") ? `Windows · ${dev.slice(4)}` : dev.startsWith("mac-") ? `Mac · ${dev.slice(4)}` : dev;
+  menu.innerHTML = `<div class="mx-menu-group">${esc((S.sync && S.sync.user) || friendly)}</div>
+    <button role="menuitem" data-me="settings">${MI.gear}设置<span class="mx-menu-val">${IS_WIN ? "Ctrl+," : "⌘,"}</span></button>
     ${st.paused
       ? `<button role="menuitem" data-me="resume">${MI.play}继续记录${st.paused_until ? `<span class="mx-menu-val">${hm(st.paused_until)} 自动继续</span>` : ""}</button>`
       : `<button role="menuitem" data-me="pause">${MI.pause}暂停记录 1 小时</button>`}
@@ -753,7 +757,8 @@ document.getElementById("me-menu").onclick = async (e) => {
 document.addEventListener("click", (e) => { if (!e.target.closest(".me-wrap")) toggleMe(false); });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") toggleMe(false);
-  if (e.metaKey && e.key === ",") { e.preventDefault(); location.hash = "#/settings"; }
+  // ⌘, （Windows 上 Ctrl+,）直接进设置
+  if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); location.hash = "#/settings"; }
 });
 
 function markNav(page) {
@@ -1373,7 +1378,7 @@ function ruleDialog(r, save) {
   openDialog({
     title: r ? "改规矩" : "加一条规矩", ok: r ? "保存改动" : "加上这条",
     body: `<div class="mx-field"><label for="rule-text">规矩</label><textarea class="mx-input dlg-ta" id="rule-text" placeholder="用自己的话写，比如「21:00 以后不开电脑」">${esc(r ? r.text : "")}</textarea>
-      <p class="note">「几点以后不用电脑／手机」「电脑／手机每天不超过几小时」「某个 app 每天不超过几分钟」会当场对照，别的写法交给日总结。⌘↩ 保存。</p></div>`,
+      <p class="note">「几点以后不用电脑／手机」「电脑／手机每天不超过几小时」「某个 app 每天不超过几分钟」会当场对照，别的写法交给日总结。${IS_WIN ? "Ctrl+Enter" : "⌘↩"} 保存。</p></div>`,
     submit: async (el) => {
       const text = dlgVal(el, "rule-text");
       if (!text) throw "先写一条规矩。";
@@ -1475,7 +1480,7 @@ async function renderDevices() {
   const notice = me && missing.length ? `<div class="mx-notice"><span>这台电脑缺${missing.join("、")}权限，记不全。</span><a class="mx-btn mx-btn--secondary mx-btn--sm" href="#/devices/${encodeURIComponent(me.id)}">去处理</a></div>` : "";
   const adding = `<div class="add-dev">
       
-      <div class="add-opt">${DEV_ICON.win}<div><b>Windows 电脑</b><span>装上 Windows 版，用同一个账号登录。记的内容和 Mac 一样（打字、点击、界面文字、切换程序、在不在电脑前），还在试用。</span></div></div>
+      <div class="add-opt">${DEV_ICON.win}<div><b>Windows 电脑</b><span>在另一台 Windows 电脑上装 Beayy，填同一个同步目录就能合到一起。记的内容一样（打字、点击、界面文字、切换程序、在不在电脑前）。</span></div></div>
     </div>`;
   const rows = devs.map((d) => `<a class="mx-row" href="#/devices/${encodeURIComponent(d.id)}"><span class="mx-row-mark">${DEV_ICON[d.kind] || DEV_ICON.mac}</span>
       <span class="mx-row-main"><div class="mx-row-name">${esc(d.name)}${d.this ? `<span class="mx-tag">本机</span>` : ""}${d.synced ? `<span class="mx-tag">经同步</span>` : ""}</div><div class="mx-row-desc">${devStatus(d, st)}</div></span>
@@ -2259,12 +2264,12 @@ function storageView(d) {
   if (d.error) return section("数据", `<div class="mx-field-error">${esc(d.error)}</div>`);
   const table = (rows, cols) => `<table class="mx-table store"><thead><tr>${cols.map((c) => `<th${c[2] ? ' class="num"' : ""}>${c[0]}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td${c[2] ? ' class="num mono"' : ""}>${c[1](r)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   const L = d.local, C = d.cloud, T = d.transcribe;
-  const local = section("本机", setRow("数据目录", `<span class="mono">${esc((L.path || "").replace(/^\/Users\/[^/]+/, "~"))}</span> · 共 ${bytesText(L.total)}`, (S.status && S.status.mobile ? "" : smallBtn("open-dir", "在访达中打开")))
+  const local = section("本机", setRow("数据目录", `<span class="mono">${esc(shortPath(L.path))}</span> · 共 ${bytesText(L.total)}`, (S.status && S.status.mobile ? "" : smallBtn("open-dir", IS_WIN ? "在资源管理器中打开" : "在访达中打开")))
     + table(L.items, [["内容", (r) => esc(r.name)], ["大小", (r) => bytesText(r.bytes), 1], ["留多久", (r) => esc(r.keep)]]), { aside: "全部数据，以这里为准" });
   const cloud = section("WebDAV（同步）", C.error ? emptyInline(C.error)
     : `<p class="note" style="margin:0 0 var(--space-3)"><span class="mono">${esc(hostOf(C.server))}</span> · 共 ${bytesText(C.total)}</p>`
       + table(C.items, [["内容", (r) => esc(r.name)], ["块数", (r) => numText(r.count), 1], ["大小", (r) => bytesText(r.bytes), 1], ["留多久", (r) => esc(r.keep)]]));
-  const repo = section("人生记录仓库", setRow(d.repo ? `<span class="mono">${esc((d.repo.path || "").replace(/^\/Users\/[^/]+/, "~"))}</span>` : "没填",
+  const repo = section("人生记录仓库", setRow(d.repo ? `<span class="mono">${esc(shortPath(d.repo.path))}</span>` : "没填",
     d.repo ? `raw/ 共 ${bytesText(d.repo.bytes)} · ${esc(d.repo.keep)}` : "日数据包和日总结的文件夹", smallBtn("repo-edit", "更改")));
   return local + cloud + repo + `<p class="note">${d.at ? `${hm(new Date(d.at).toISOString())} 取的，开着这一页每分钟更新。` : ""}</p>`;
 }

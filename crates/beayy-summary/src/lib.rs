@@ -1610,6 +1610,14 @@ impl Summarizer {
 mod tests {
     use super::*;
 
+    /// 测试用的临时目录：放在 target/ 下，系统 %TEMP% 在有些沙箱里不可写
+    fn tmp_root(tag: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp").join(format!("{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn splitlines_like_python() {
         assert_eq!(split_lines("a\nb\r\nc\n"), vec!["a", "b", "c"]);
@@ -1629,7 +1637,7 @@ mod tests {
     /// Windows 版写的事件（win-* 设备，bundle_id 是程序路径）也算进电脑时长
     #[test]
     fn windows_device_counts() {
-        let root = std::env::temp_dir().join(format!("beayy-wintest-{}", std::process::id()));
+        let root = tmp_root("wintest");
         let seg = root.join("devices/win-TEST/segments/2026-10-16T06-00-00Z");
         fs::create_dir_all(&seg).unwrap();
         let ev = |t: &str, ty: &str, extra: &str| format!("{{\"device\":\"win-TEST\",\"event_type\":\"{ty}\",\"timestamp\":\"2026-10-16T06:0{t}Z\"{extra}}}\n");
@@ -1658,7 +1666,7 @@ mod tests {
     /// 连着失败够次数就先进冷却：某一段坏了不该把后面的分段全堵死
     #[test]
     fn failed_segment_cools_down() {
-        let root = std::env::temp_dir().join(format!("beayy-retrytest-{}", std::process::id()));
+        let root = tmp_root("retrytest");
         let s = Summarizer::new(root.clone());
         let now = Utc::now();
         let mut m = Map::new();
@@ -1680,7 +1688,7 @@ mod tests {
     /// 状态文件要能给界面读出「最近一次跑成没跑成、还差几段」
     #[test]
     fn status_round_trip() {
-        let root = std::env::temp_dir().join(format!("beayy-statustest-{}", std::process::id()));
+        let root = tmp_root("statustest");
         let s = Summarizer::new(root.clone());
         assert_eq!(s.summary_status(), json!({}), "还没跑过时是空的");
         s.write_status(&json!({"ok": false, "pending": 3, "error": "模型调用失败：io"}));
