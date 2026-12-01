@@ -182,7 +182,7 @@ function amapHowtoDialog() {
       <li>应用管理 → 创建新应用</li>
       <li>添加 Key，服务平台选「Web 服务」：这是 Web 服务 Key</li>
       <li>再添加一个 Key，服务平台选「Web端(JS API)」：这是地图 Key，它下面的安全密钥一起填</li></ol>
-      <p class="note">不想填 Key，可以开通官方服务。</p>`,
+    <p class="note">密钥只存在本机，不进同步数据。</p>`,
   });
 }
 
@@ -704,7 +704,7 @@ function renderMeMenu() {
   const menu = document.getElementById("me-menu");
   if (!menu) return;
   const st = S.status || {};
-  menu.innerHTML = `<div class="mx-menu-group">${esc((S.sync && S.sync.email) || (st.device || "").replace(/^mac-/, "Mac · "))}</div>
+  menu.innerHTML = `<div class="mx-menu-group">${esc((S.sync && S.sync.user) || (st.device || "").replace(/^mac-/, "Mac · "))}</div>
     <button role="menuitem" data-me="settings">${MI.gear}设置<span class="mx-menu-val">⌘,</span></button>
     ${st.paused
       ? `<button role="menuitem" data-me="resume">${MI.play}继续记录${st.paused_until ? `<span class="mx-menu-val">${hm(st.paused_until)} 自动继续</span>` : ""}</button>`
@@ -775,7 +775,11 @@ async function renderToday() {
   const d = (await call("get_day", { date: today })) || { date: today };
   const pack = d.pack || {}, c = d.live || pack.computer || {}, ph = d.phone;
   const fda = ((S.status || {}).permissions || {}).full_disk_access;
-  const phoneCap = ph ? (past ? (ph.pickups != null ? `拿起 ${ph.pickups} 次` : "") : `同步至 ${ymdhm(ph.synced_until)}`) : fda === false ? "未授权完全磁盘访问" : "取不到";
+  // 手机这一格写型号：iPhone 和安卓都算「手机」，各写各的型号
+  const phDevs = (ph && Array.isArray(ph.devices) ? ph.devices : []).map((x) => x.name).filter(Boolean);
+  const phName = phDevs.length > 2 ? `${phDevs.slice(0, 2).join("、")} 等 ${phDevs.length} 台` : phDevs.join("、");
+  const phoneWhen = ph ? (past ? (ph.pickups != null ? `拿起 ${ph.pickups} 次` : "") : `同步至 ${ymdhm(ph.synced_until)}`) : fda === false ? "未授权完全磁盘访问" : "取不到";
+  const phoneCap = ph ? [phName, phoneWhen].filter(Boolean).join(" · ") : phoneWhen;
   const hc = hourMinutes(c.active_hours || {});
   const hp = hourMinutes(ph ? ph.hours : (pack.phone || {}).hours);
   const sp = d.speech, visits = (d.places && d.places.visits) || [];
@@ -1273,8 +1277,8 @@ async function renderSummary(arg) {
     </div>
     ${sum && sum.note ? `<p class="note" style="margin:var(--space-3) 0 0">${esc(sum.note)}</p>` : ""}
     <div style="margin-top:var(--space-6)">
-      ${sum ? sum.parts.map((p) => section(p.title, p.title === "今天的一句话" ? `<p class="quote">${esc(p.body)}</p>` : md(p.body))).join("")
-            : section("这一天", `<div class="gen-empty"><p class="mx-empty-inline">还没有日总结，21:30 自动生成</p>
+      ${sum ? `<div class="summary-meta"><span>自动生成 · 每天 23:30</span><button class="mx-btn mx-btn--secondary mx-btn--sm" id="gen-daily">重新生成</button></div>${sum.parts.map((p) => section(p.title, p.title === "今天的一句话" ? `<p class="quote">${esc(p.body)}</p>` : md(p.body))).join("")}`
+            : section("这一天", `<div class="gen-empty"><p class="mx-empty-inline">还没有日总结，23:30 自动生成</p>
                 <button class="mx-btn mx-btn--primary mx-btn--sm" id="gen-daily">现在生成</button>${SUM.err ? `<div class="mx-field-error">${esc(SUM.err)}</div>` : ""}</div>`)}
       ${section("最近 14 天", actogram(rows, date))}
     </div></div>`;
@@ -1408,6 +1412,7 @@ const DEV_ICON = {
   win: '<svg class="mx-ico lu" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
   iphone: '<svg class="mx-ico lu" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg>',
   watch: '<svg class="mx-ico lu" viewBox="0 0 24 24"><rect width="12" height="12" x="6" y="6" rx="3"/><path d="M9 6l.6-3.5h4.8L15 6M9 18l.6 3.5h4.8L15 18"/></svg>',
+  android: '<svg class="mx-ico lu" viewBox="0 0 24 24"><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M12 18h.01"/></svg>',
 };
 const bytesText = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.round(b / 1e3) + " KB");
 const numText = (n) => Number(n || 0).toLocaleString("en-US");
@@ -1416,8 +1421,6 @@ const numText = (n) => Number(n || 0).toLocaleString("en-US");
  *  本机缺权限时顶上一条提示 */
 async function renderDevices() {
   const [devs, st, sy] = await Promise.all([call("list_devices").catch(() => []), call("get_status"), call("sync_status").catch(() => ({}))]);
-  // 登录着的设备：进页面取一次，失败（没网、令牌失效）就不显示
-  if (sy.email && !sy.need_login && !DS.account) { DS.account = {}; call("account_info").then((a) => { DS.account = a; if (S.page === "devices" && !DEV.id) renderDevices(); }).catch(() => {}); }
   S.status = st; S.sync = sy; renderSide();
   // 登录着的设备列表也用改过的名字
   DS.names = Object.fromEntries(devs.filter((d) => d.custom).map((d) => [d.id, d.name]));
@@ -1438,15 +1441,19 @@ async function renderDevices() {
     + `<div class="reading">${notice}${section("设备", rows ? `<div class="mx-list">${rows}</div>` : emptyInline("还没有设备"))}${syncSection(sy)}</div>`;
   document.getElementById("add-dev").onclick = () => openDialog({ title: "添加设备", body: adding, cancel: "关闭" });
   bindSync();
-  if (sy.running || DS.busy) pollSync();
+  // 同步跑着、或者「立即同步」还在冷却里：每 2 秒刷这一张卡片（只是本地命令，不发网络请求）
+  if (sy.running || DS.busy || sy.manual_wait > 0) pollSync();
 }
 
 /** 设备一行下面那句状态 */
 function devStatus(d, st) {
   const perm = (st && st.permissions) || {};
   if (d.this) {
-    const missing = !perm.accessibility || !perm.input_monitoring;
-    const [cls, text] = st.paused ? ["", st.paused_until ? `已暂停，${hm(st.paused_until)} 自动继续` : "已暂停"] : missing ? ["warn", "缺权限"] : st.capturing ? ["ok", "记录中"] : ["", "没在记录"];
+    // 安卓手机上只有「使用情况访问」这一项；电脑那三样它没有，不能照电脑判成「缺权限」
+    const droid = st.platform === "android";
+    const missing = droid ? perm.usage_access === false : !perm.accessibility || !perm.input_monitoring;
+    const lack = droid ? "缺「使用情况访问」" : "缺权限";
+    const [cls, text] = st.paused ? ["", st.paused_until ? `已暂停，${hm(st.paused_until)} 自动继续` : "已暂停"] : missing ? ["warn", lack] : st.capturing ? ["ok", "记录中"] : ["", "没在记录"];
     return `<span class="dot ${cls}"></span>${text} · 今天已记 ${numText(st.events_today)} 条`;
   }
   const m = String((st && st.phone_sync) || "").match(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/);
@@ -1465,6 +1472,7 @@ const DEV_RECORDS = {
   win: ["切换程序和窗口", "键盘输入和发送（密码框打码）", "点击和滚动", "界面上的文字", "在不在电脑前、锁屏、睡眠", "10 分钟摘要"],
   iphone: ["每个 app 在前台的时长", "停留点：到了哪、待了多久"],
   watch: ["录音转成的文字，分出说话人", "录音时记下的停留点"],
+  android: ["每个 app 在前台的时长", "屏幕亮灭、解锁", "在不在用（每分钟一次心跳）"],
 };
 
 /** 设备详情页：DetailHeader（返回、名字、状态、操作菜单）＋ 下划线页签 概况／事件 */
@@ -1501,8 +1509,11 @@ function devOverview(d, st) {
   const kind = d.kind === "win" ? "win" : d.kind;
   const recs = DEV_RECORDS[kind] || DEV_RECORDS.mac;
   const what = section("记什么", `<ul class="dev-recs">${recs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`, { aside: `<a href="#/devices/${encodeURIComponent(d.id)}/events">看最近的事件</a>` });
-  const perms = d.this && !IS_WIN ? section("权限", `<div class="rows">${permRow("accessibility", "辅助功能", "读取窗口标题和屏幕上的文字")}${permRow("input_monitoring", "输入监控", "判断你在打字还是程序在操作")}${permRow("full_disk_access", "完全磁盘访问", `读取 iPhone 的屏幕使用时间 · ${howto("screentime", "怎么设置")}`)}</div>`) : "";
-  return stats + what + perms + `<p class="note dev-id">设备编号 <span class="mono">${esc(d.id)}</span></p>`;
+  const droid = st.platform === "android";
+  const perms = d.this && droid
+    ? section("权限", `<div class="rows">${permRow("usage_access", "使用情况访问", "读取前台是哪个 app、屏幕亮灭。系统里手动打开这一项")}</div>`)
+    : d.this && !IS_WIN ? section("权限", `<div class="rows">${permRow("accessibility", "辅助功能", "读取窗口标题和屏幕上的文字")}${permRow("input_monitoring", "输入监控", "判断你在打字还是程序在操作")}${permRow("full_disk_access", "完全磁盘访问", `读取 iPhone 的屏幕使用时间 · ${howto("screentime", "怎么设置")}`)}</div>`) : "";
+  return stats + what + perms + `<p class="note dev-id">${d.model ? `机型 <span class="mono">${esc(d.model)}</span> · ` : ""}设备编号 <span class="mono">${esc(d.id)}</span></p>`;
 }
 
 // ---------- 设备详情 · 事件：最近的原始事件，新的在上；页面开着时每 3 秒刷新 ----------
@@ -1519,7 +1530,7 @@ const EV_TYPES = {
   place: ["位置", ["place.visit"]],
   bg: ["后台", ["sync.run", "summary.run", "phone.sync", "relay.sync", "app.launch", "app.quit", "permission.", "tap.started"]],
 };
-const EV_KINDS = { mac: ["all", "input", "mouse", "switch", "ui", "presence", "bg"], win: ["all", "input", "mouse", "switch", "ui", "presence", "bg"], iphone: ["all", "switch", "place"], watch: ["all", "speech", "place"] };
+const EV_KINDS = { mac: ["all", "input", "mouse", "switch", "ui", "presence", "bg"], win: ["all", "input", "mouse", "switch", "ui", "presence", "bg"], iphone: ["all", "switch", "place"], watch: ["all", "speech", "place"], android: ["all", "switch", "presence", "place", "bg"] };
 
 /** 一条事件的种类标签 */
 function evTag(t) {
@@ -1671,74 +1682,79 @@ function pollSync() {
     SYNC_POLL = null;
     if (S.page !== "devices" || DEV.id) return;
     const sy = await call("sync_status").catch(() => null);
+    if (!sy) return;
+    S.sync = sy;
     const card = document.getElementById("sync-sec");
-    if (!sy || !card) return;
-    if (!sy.running && !DS.busy) return renderDevices();
+    if (!card) return;
+    if (!sy.running && !DS.busy) {
+      // 跑完了：「正在同步，等这一轮跑完」这类只在一轮进行中才有意义的话要清掉，
+      // 否则它就一直留在页面上，看起来像没跑完
+      if (DS.err && /正在同步|还在跑|同步中/.test(DS.err)) DS.err = null;
+      // 「60 秒后可再点」要跟着走秒：只重画这张卡片，不整页重画
+      if (sy.manual_wait > 0) {
+        card.outerHTML = syncSection(sy);
+        bindSync();
+        return (SYNC_POLL = setTimeout(tick, 2000));
+      }
+      return renderDevices();
+    }
     card.outerHTML = syncSection(sy);
     bindSync();
     SYNC_POLL = setTimeout(tick, 2000);
   }, 2000);
 }
 
-/** 多设备同步：设备页「同步」一组设置行——账号、登录着的设备（点开小弹层，可移除）、立即同步。没登录就引导登录 */
+/** 多设备同步：设备页「同步」一组设置行——网盘、目录、进度、立即同步、继续回填更早、断开 */
 function syncSection(sy) {
   if (sy.shadow) return "";
   const msg = DS.err ? `<div class="mx-field-error">${esc(DS.err)}</div>` : DS.msg ? `<p class="note">${esc(DS.msg)}</p>` : "";
   const row = (name, desc, side) => `<div class="mx-setting"><div class="mx-setting-main"><div class="mx-setting-name">${name}</div>${desc ? `<div class="mx-setting-desc">${desc}</div>` : ""}</div>${side}</div>`;
   const wrap = (rows) => section("同步", `<div class="rows">${rows}</div>${msg}`).replace('<section class="mx-sec"', '<section class="mx-sec" id="sync-sec"');
-  if (!sy.configured) return wrap(row("多设备同步", "登录后，多台设备的记录会同步",
-    `<span class="mx-status">没登录</span><span class="btns"><button class="mx-btn mx-btn--secondary mx-btn--sm" id="ac-signup">注册</button><button class="mx-btn mx-btn--secondary mx-btn--sm" id="ac-login">登录</button></span>`));
-  if (!sy.email) return wrap(row("多设备同步", "旧版配对码账号，设好邮箱和主密码就能在别的设备登录",
-    `<span class="mx-status mx-status--warn">要设账号</span><button class="mx-btn mx-btn--secondary mx-btn--sm" id="ac-claim">设好账号</button>`));
-  if (sy.need_login) return wrap(row("多设备同步", "登录已失效，重新登录后接着同步",
-    `<span class="mx-status mx-status--warn">要重新登录</span><button class="mx-btn mx-btn--secondary mx-btn--sm" id="ac-login">重新登录</button>`));
-  const sessions = (DS.account && DS.account.sessions) || [];
+  if (!sy.configured) return wrap(row("用坚果云同步", "填坚果云的邮箱和应用密码，多台设备的记录就同步了；不用注册账号",
+    `<span class="mx-status">没连</span><button class="mx-btn mx-btn--secondary mx-btn--sm" id="dav-connect">连接</button>`));
   const pg = sy.progress || {};
   const busy = sy.running || DS.busy;
   const going = busy && pg.phase && pg.total > 0;
   const bar = going ? `<div class="sync-prog"><div class="sync-prog-text"><span>${pg.phase === "upload" ? "上传" : "下载"}</span><span class="mono">${numText(pg.done)} / ${numText(pg.total)} 段</span></div><div class="bar"><i style="width:${Math.min(100, Math.round((pg.done / pg.total) * 100))}%"></i></div></div>` : "";
-  const state = busy ? `<span class="mx-status">同步中…</span>` : sy.last_error ? `<span class="mx-status mx-status--warn">上次有错</span>` : `<span class="mx-status mx-status--ok">已开${sy.last ? ` · 上次 ${ymdhm(sy.last)}` : ""}</span>`;
-  return wrap(row("账号", esc(sy.email), state)
+  const secs = sy.running_seconds || 0;
+  const state = busy
+    ? `<span class="mx-status">同步中${secs > 3 ? ` · 已跑 ${secs < 60 ? secs + " 秒" : Math.round(secs / 60) + " 分"}` : "…"}</span>`
+    : sy.last_error ? `<span class="mx-status mx-status--warn">上次有错</span>`
+    : `<span class="mx-status mx-status--ok">已连${sy.last ? ` · 上次 ${ymdhm(sy.last)}` : ""}</span>`;
+  const wait = busy ? "这一轮跑完就能再点" : sy.manual_wait > 0 ? `${sy.manual_wait} 秒后可再点` : "每小时自动同步一次";
+  return wrap(row("坚果云", esc(sy.user || ""), state)
     + (bar ? `<div class="sync-bar-row">${bar}</div>` : "")
     + (sy.last_error ? `<div class="mx-error">${esc(sy.last_error)}</div>` : "")
-    + (sessions.length ? row("登录着的设备", "", `<button class="mx-btn mx-btn--text mx-btn--sm" id="sess-open">${sessions.length} 台${ICON.chevR}</button>`) : "")
-    + row("立即同步", sy.uploaded ? `已传 ${numText(sy.uploaded)} 段` : "", `<button class="mx-btn mx-btn--secondary mx-btn--sm" id="sync-now" ${busy ? "disabled" : ""}>立即同步</button>`));
-}
-
-/** 登录着这个账号的设备（小弹层）：这台标出来，别的可以移除（先点「移除」，再点一次确认） */
-function sessionsDialog() {
-  let removing = null;
-  const body = () => {
-    const sessions = (DS.account && DS.account.sessions) || [], me = DS.account && DS.account.session;
-    return `<div class="sess">${sessions.map((x) => `<div class="sess-row"><span>${esc((DS.names || {})[x.device] || x.name || x.device)}${x.id === me ? `<span class="mx-tag">这台</span>` : ""}</span><span class="note">最近 ${mdhm(new Date(x.last_seen).toISOString())}</span>${x.id === me ? "<span></span>" : removing === x.id
-      ? `<span class="btns"><button class="mx-btn mx-btn--text mx-btn--sm" data-sess-keep>取消</button><button class="mx-btn mx-btn--danger mx-btn--sm" data-sess-go="${esc(x.id)}">移除</button></span>`
-      : `<button class="mx-btn mx-btn--text mx-btn--sm" data-sess="${esc(x.id)}">移除</button>`}</div>`).join("")}</div>
-      <p class="note">移除后，那台设备要重新登录才能再同步，它已经传上来的记录还在。</p>`;
-  };
-  const d = openDialog({ title: "登录着这个账号的设备", body: `<div id="sess-body">${body()}</div>`, cancel: "关闭", ok: null,
-    onOpen: (el) => {
-      const draw = () => { el.querySelector("#sess-body").innerHTML = body(); bind(); };
-      const bind = () => {
-        el.querySelectorAll("[data-sess]").forEach((b) => (b.onclick = () => { removing = b.dataset.sess; draw(); }));
-        el.querySelectorAll("[data-sess-keep]").forEach((b) => (b.onclick = () => { removing = null; draw(); }));
-        el.querySelectorAll("[data-sess-go]").forEach((b) => (b.onclick = async () => {
-          try { await call("account_remove_device", { id: b.dataset.sessGo }); DS.account = await call("account_info").catch(() => DS.account); DS.msg = "已移除，那台设备要重新登录"; }
-          catch (x) { DS.err = String(x); }
-          removing = null; draw(); if (S.page === "devices" && !DEV.id) renderDevices();
-        }));
-      };
-      bind();
-    } });
-  return d;
+    + row("同步目录", esc(sy.path || "/Beayy"), `<button class="mx-btn mx-btn--text mx-btn--sm" id="dav-change">改</button>`)
+    + row("立即同步", wait, `<button class="mx-btn mx-btn--secondary mx-btn--sm" id="sync-now" ${busy ? "disabled" : ""}>立即同步</button>`)
+    + row("更早的记录", "新设备默认只下最近 30 天；点一下往前再要 30 天", `<button class="mx-btn mx-btn--text mx-btn--sm" id="sync-backfill" ${busy ? "disabled" : ""}>继续回填</button>`)
+    + row("数据密钥", "换电脑时可以直接填坚果云邮箱和应用密码，用不上它", `<button class="mx-btn mx-btn--text mx-btn--sm" id="dav-key">查看</button>`));
 }
 
 function bindSync() {
   const on = (id, f) => { const el = document.getElementById(id); if (el) el.onclick = f; };
-  on("ac-login", () => loginDialog("login"));
-  on("ac-signup", () => loginDialog("signup"));
-  on("ac-claim", claimDialog);
-  on("sess-open", sessionsDialog);
-  on("sync-now", async () => { DS.busy = true; DS.err = DS.msg = null; renderDevices(); try { const r = await call("sync_now"); DS.msg = `上传 ${r.uploaded} 段，下载 ${r.downloaded} 段${r.errors.length ? "，有错：" + r.errors.join("；") : ""}`; } catch (x) { DS.err = String(x); } DS.busy = false; renderDevices(); });
+  const sy = S.sync || {};
+  on("dav-connect", () => connectDialog({}));
+  on("dav-change", () => connectDialog(sy));
+  on("dav-key", () => keyDialog(sy.key));
+  on("sync-backfill", async () => {
+    try { const r = await call("sync_backfill", { days: 30 }); DS.msg = `已把 ${r.devices} 台设备的下载起点往前推 ${r.days} 天，下一轮从那儿接着下（也可以点「立即同步」马上开始）`; }
+    catch (x) { DS.err = String(x); }
+    renderDevices();
+  });
+  on("sync-now", async () => {
+    DS.busy = true; DS.err = DS.msg = null; renderDevices();
+    try {
+      const r = await call("sync_now");
+      DS.msg = r.note || `上传 ${r.uploaded} 段，下载 ${r.downloaded} 段${r.errors && r.errors.length ? "，有错：" + r.errors.join("；") : ""}`;
+    } catch (x) { DS.err = String(x); }
+    DS.busy = false;
+    // 跑完再问一句：后台可能还在跑（那就让轮询接着刷），说到底是「完成」还是「在跑」都看得见
+    const sy = await call("sync_status").catch(() => null);
+    if (sy) S.sync = sy;
+    renderDevices();
+    if (sy && sy.running) pollSync();
+  });
 }
 
 // ---------- 设置 ----------
@@ -1860,8 +1876,8 @@ function bindProjects() {
   $app.querySelectorAll("[data-pj-edit]").forEach((b) => (b.onclick = () => projectDialog(PJ.list.find((p) => p.name === b.closest("[data-p]").dataset.p))));
 }
 
-/** 账号：msg＝页面上留一句结果；confirmLogout＝退出登录等确认。登录、注册、改密码这些都在小弹层里 */
-const AC = { msg: null, confirmLogout: false };
+/** 坚果云：msg＝页面上留一句结果；confirmOff＝断开等确认 */
+const AC = { msg: null, confirmOff: false };
 
 function accountSection(sy) {
   return section("账号", profileRow() + accountBody(sy));
@@ -1871,105 +1887,69 @@ function accountBody(sy) {
   const msg = AC.msg ? `<p class="note ac-msg">${esc(AC.msg)}</p>` : "";
   const row = (name, desc, right) => `<div class="mx-setting"><div class="mx-setting-main"><div class="mx-setting-name">${name}</div><div class="mx-setting-desc">${desc}</div></div>${right}</div>`;
   const btn = (id, text) => `<button class="mx-btn mx-btn--secondary mx-btn--sm" id="${id}">${text}</button>`;
-  if (sy.configured && sy.email && !sy.need_login) return row(esc(sy.email), "别的设备用这个邮箱登录",
-      AC.confirmLogout ? `<div class="btns"><button class="mx-btn mx-btn--text mx-btn--sm" id="logout-keep">取消</button><button class="mx-btn mx-btn--danger mx-btn--sm" id="logout-go">退出登录</button></div>` : btn("ac-logout", "退出登录"))
-    + row("主密码", "只在设备上用，不会发给服务器。", btn("ac-password", "改主密码"))
-    + row("恢复码", "忘了主密码时用它重设。", btn("ac-show-code", "查看")) + msg;
-  if (sy.configured && !sy.email) return row("邮箱和主密码", "旧版配对码账号，设好邮箱和主密码就能在别的设备登录", btn("ac-claim", "设好账号")) + msg;
-  return row(sy.need_login ? "登录已失效" : "没登录",
-    sy.need_login ? "登录已失效，重新登录后接着同步" : "登录后，多台设备的记录会同步",
-    `<div class="btns">${sy.need_login ? "" : btn("ac-signup", "注册")}${btn("ac-login", sy.need_login ? "重新登录" : "登录")}</div>`) + msg;
+  if (sy.configured) return row(esc(sy.user || "坚果云"), `同步目录 ${esc(sy.path || "/Beayy")}`,
+      AC.confirmOff ? `<div class="btns"><button class="mx-btn mx-btn--text mx-btn--sm" id="off-keep">取消</button><button class="mx-btn mx-btn--danger mx-btn--sm" id="off-go">断开</button></div>` : btn("ac-off", "断开"))
+    + row("应用密码", "坚果云的「第三方应用密码」，不是登录密码。改了它不影响已同步的数据。", btn("ac-reconnect", "重新填"))
+    + row("数据密钥", "存在网盘的 meta.json 里，换电脑时用不上——填同一组邮箱和应用密码就行。", btn("ac-show-key", "查看")) + msg;
+  return row("用坚果云同步", "填坚果云邮箱和应用密码就能多设备同步，不用注册账号", btn("ac-connect", "连接")) + msg;
 }
 
 const checkEmail = (e) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw "邮箱格式不对。";
-  // 常见手滑：.con、gmial 这类，邮箱错了以后登录不上
+  // 常见手滑：.con、gmial 这类，邮箱错了连不上坚果云
   if (/\.(con|cmo|cm|comm|om|vom|xom)$/i.test(e) || /@(gmial|gamil|gmai|gmal|gmaill|qq\.con)\b/i.test(e)) throw "邮箱像是拼错了，检查一下";
   return e;
 };
-const checkPw = (el) => {
-  const a = el.querySelector("#pw1").value, b = el.querySelector("#pw2");
-  if (a.length < 8) throw "主密码至少 8 位。";
-  if (b && b.value !== a) throw "两次输入的主密码不一样。";
-  return a;
-};
-/** 账号变了：登录着的设备列表重取，当前页重画（设置页和设备页都能开这些弹层） */
-const accountChanged = () => { DS.account = null; return S.page === "devices" ? renderDevices() : renderSettings(); };
+/** 连上或断开以后：两个页面都重画一遍 */
+const accountChanged = () => (S.page === "devices" ? renderDevices() : renderSettings());
 
-/** 登录、注册、用恢复码重设（小弹层，底下可以互相切换） */
-function loginDialog(mode = "login", email = "") {
-  const sy = S.sync || {};
-  const em = dlgField("em", "邮箱", { ph: "you@example.com", value: email || sy.email || "" });
-  const pw2 = dlgField("pw2", "再输一次", { type: "password" });
-  const forms = {
-    login: ["登录", em + dlgField("pw1", "主密码", { type: "password" }), "登录", "登录中…"],
-    signup: ["注册", em + dlgField("pw1", "主密码", { type: "password", ph: "至少 8 位，记得住又别人猜不到" }) + pw2 + dlgField("inv", "邀请码", { type: "password", ph: "现在注册要邀请码" }), "注册并登录", "注册中…"],
-    recover: ["用恢复码重设主密码", em + dlgField("rc", "恢复码", { ph: "XXXX-XXXX-…", mono: true }) + dlgField("pw1", "新主密码", { type: "password", ph: "至少 8 位" }) + pw2, "重设并登录", "重设中…"],
-  };
-  const links = { login: [["signup", "没有账号？注册"], ["recover", "忘了主密码"]], signup: [["login", "已经有账号？登录"]], recover: [["login", "想起来了？登录"]] }[mode];
-  const [title, body, ok, busy] = forms[mode];
+/** 连接坚果云：地址、邮箱、应用密码、同步目录。填同一组凭据，第二台设备就能读到同一批数据 */
+function connectDialog(cur) {
+  cur = cur || {};
+  const base = "/dav/";
+  const addr = (cur.server || "https://dav.jianguoyun.com/dav/");
+  const path = cur.path || "/Beayy";
   openDialog({
-    title, ok, busy,
-    body: (mode === "recover" ? `<p class="note">重设后，其他设备要重新登录</p>` : `<p class="note">记录在本机加密后再同步，服务器读不到内容</p>`) + body
-      + `<div class="dlg-links">${links.map(([k, v]) => `<button class="mx-btn mx-btn--text mx-btn--sm" data-to="${k}">${v}</button>`).join("")}</div>`,
-    onOpen: (el) => el.querySelectorAll("[data-to]").forEach((b) => (b.onclick = () => loginDialog(b.dataset.to, dlgVal(el, "em")))),
+    title: cur.configured ? "改同步设置" : "连接坚果云",
+    ok: "连接", busy: "连接中…",
+    body: `<p class="note">在坚果云网页版「账户信息 → 安全选项 → 第三方应用管理」里添加一个应用，拿到应用密码。填的是那个密码，不是登录密码。</p>`
+      + dlgField("dav-url", "WebDAV 地址", { value: addr, ph: "https://dav.jianguoyun.com/dav/", help: "国内用坚果云就是 https://dav.jianguoyun.com/dav/" })
+      + dlgField("dav-em", "邮箱", { value: cur.user || "", ph: "you@example.com" })
+      + dlgField("dav-pw", "应用密码", { type: "password", help: "账户信息 → 安全选项 → 第三方应用管理 里生成" })
+      + dlgField("dav-path", "同步目录", { value: path, ph: "/Beayy", help: "网盘里的文件夹；两台设备填同一个就同步到一起" }),
     submit: async (el) => {
-      const email = checkEmail(dlgVal(el, "em"));
-      AC.msg = null;
-      if (mode === "login") await call("account_login", { email, password: el.querySelector("#pw1").value });
-      else if (mode === "signup") { const code = await call("account_signup", { invite: dlgVal(el, "inv"), email, password: checkPw(el) }); setTimeout(() => codeDialog(code, true)); }
-      else { await call("account_recover", { email, code: dlgVal(el, "rc"), password: checkPw(el) }); AC.msg = "已重设，其他设备要重新登录"; }
+      const email = checkEmail(dlgVal(el, "dav-em"));
+      const pw = el.querySelector("#dav-pw").value.trim();
+      if (!pw) throw "应用密码没填。";
+      const url = dlgVal(el, "dav-url").trim() || "https://dav.jianguoyun.com/dav/";
+      if (!/^https?:\/\/[^/]+/.test(url)) throw "地址要写成 https://dav.jianguoyun.com/dav/ 这样。";
+      const r = await call("sync_connect", { url, email, password: pw, path: dlgVal(el, "dav-path").trim() || "/Beayy" });
+      AC.msg = r.note || "连接好了";
+      DS.msg = AC.msg;
       accountChanged();
     },
   });
 }
 
-/** 早期配对码账号设邮箱和主密码 */
-function claimDialog() {
+/** 数据密钥（base32）：换电脑时的兜底备份手段，正常用不上 */
+function keyDialog(key) {
   openDialog({
-    title: "设邮箱和主密码", ok: "设好账号", busy: "设置中…",
-    body: `<p class="note">设好后，别的设备用邮箱和主密码登录</p>`
-      + dlgField("em", "邮箱", { ph: "you@example.com" }) + dlgField("pw1", "主密码", { type: "password", ph: "至少 8 位，记得住又别人猜不到" }) + dlgField("pw2", "再输一次", { type: "password" }),
-    submit: async (el) => {
-      const email = checkEmail(dlgVal(el, "em")), code = await call("account_claim", { email, password: checkPw(el) });
-      AC.msg = null; accountChanged(); setTimeout(() => codeDialog(code, true));
-    },
-  });
-}
-
-function passwordDialog() {
-  openDialog({
-    title: "改主密码", ok: "改主密码", busy: "改密码中…",
-    body: `<p class="note">以后登录新设备用新主密码</p>`
-      + dlgField("pw1", "新主密码", { type: "password", ph: "至少 8 位" }) + dlgField("pw2", "再输一次", { type: "password" }),
-    submit: async (el) => { await call("account_password", { password: checkPw(el) }); AC.msg = "主密码已改。"; renderSettings(); },
-  });
-}
-
-/** 恢复码。fresh＝刚注册或刚设好账号：必须点「我已存好」才关 */
-function codeDialog(code, fresh) {
-  openDialog({
-    title: fresh ? "存好恢复码" : "恢复码", closable: !fresh, cancel: fresh ? false : "关闭", ok: fresh ? "我已存好" : "复制恢复码",
-    body: `<div class="code-box"><code class="mono">${esc(code)}</code>${fresh ? `<button class="mx-btn mx-btn--secondary mx-btn--sm" id="copy-rc" autofocus>复制</button>` : ""}</div>
-      <p class="note warn-text">恢复码是忘了主密码时找回数据的唯一办法：存进密码管理器或抄在纸上。主密码和恢复码都丢了，云端的数据就再也解不开，我们也帮不了。</p>`,
-    onOpen: (el, d) => {
-      const b = el.querySelector("#copy-rc");
-      if (b) b.onclick = async () => { try { await navigator.clipboard.writeText(code); b.textContent = "已复制"; } catch (x) { d.setErr("复制不了，手动选中复制。"); } };
-    },
-    submit: async () => { if (!fresh) { try { await navigator.clipboard.writeText(code); } catch (x) { throw "复制不了，手动选中复制。"; } } },
+    title: "数据密钥", cancel: "关闭", ok: "复制",
+    body: `<div class="code-box"><code class="mono">${esc(key || "")}</code></div>
+      <p class="note">记录是先在本机压缩、加密再传到坚果云的，密钥跟着网盘上的 meta.json 走。换电脑时填同一组坚果云邮箱和应用密码就能接着用，一般用不着抄这个。</p>`,
+    submit: async () => { try { await navigator.clipboard.writeText(key || ""); } catch (x) { throw "复制不了，手动选中复制。"; } },
   });
 }
 
 function bindAccount() {
   const on = (id, f) => { const el = document.getElementById(id); if (el) el.onclick = f; };
-  on("ac-login", () => loginDialog("login"));
-  on("ac-signup", () => loginDialog("signup"));
-  on("ac-claim", claimDialog);
-  on("ac-password", passwordDialog);
-  on("ac-show-code", async () => { try { codeDialog(await call("account_recovery_code"), false); } catch (x) { AC.msg = `取不到恢复码：${x}`; renderSettings(); } });
-  on("ac-logout", () => { AC.confirmLogout = true; renderSettings(); });
-  on("logout-keep", () => { AC.confirmLogout = false; renderSettings(); });
-  on("logout-go", async () => { await call("account_logout"); AC.confirmLogout = false; AC.msg = null; DS.account = null; renderSettings(); });
+  const sy = S.sync || {};
+  on("ac-connect", () => connectDialog({}));
+  on("ac-reconnect", () => connectDialog(sy));
+  on("ac-show-key", () => keyDialog(sy.key));
+  on("ac-off", () => { AC.confirmOff = true; renderSettings(); });
+  on("off-keep", () => { AC.confirmOff = false; renderSettings(); });
+  on("off-go", async () => { await call("sync_disconnect"); AC.confirmOff = false; AC.msg = "已断开，坚果云上的数据没动"; accountChanged(); });
 }
 
 /** 到明早 8 点还有几分钟 */
@@ -2095,27 +2075,11 @@ async function renderSettings() {
   } else if (tab === "connect") {
     const ks = cf.api_key_source;
     const amap = cf.has_amap_key && cf.has_amap_js ? pill(true, "已存") : cf.has_amap_key ? pill(false, "缺地图 Key") : pill(false, "还没有");
-    const syncLocked = sy.configured && !sy.shadow;
-    const L = SS.llm || {};
-    const official = cf.model_mode === "official", asrOfficial = cf.transcribe_server === cf.default_transcribe_server, mapOfficial = cf.map_mode === "official";
-    const planPill = L.error ? pill(false, "没登录账号") : L.plan === "official" ? pill(true, "已开通") : L.plan === "stopped" ? pill(false, "已停用") : SS.llm ? pill(false, "没开通") : "";
-    // 三项本月用量：用了多少 / 上限，进度条；这一项改成自己的就写「用的是自己的」
-    const useRow = (name, u, using, fmt) => {
-      const used = (u && u.used) || 0, q = (u && u.quota) || 0;
-      const pct = q ? Math.min(100, Math.round(used / q * 100)) : 0;
-      return setRow(name, `${fmt(used)} / ${q ? fmt(q) : "不限"}${using ? "" : " · 这一项用的是自己的"}<div class="usebar"><i style="width:${pct}%"${pct >= 90 ? ' class="hot"' : ""}></i></div>`, `<span class="note mono">${q ? pct + "%" : ""}</span>`);
-    };
-    const tokens = (n) => (n >= 1e4 ? `${numText(Math.round(n / 1e4))} 万 token` : `${numText(n)} token`);
-    const minutes = (sec) => `${numText(Math.round(sec / 60))} 分钟`;
-    const calls = (n) => `${numText(n)} 次`;
-    body = section("官方服务", setRow("这个账号", L.plan === "official" ? "模型、转写、地图都用官方的，不用填 Key" : L.plan === "stopped" ? "已停用，联系管理员" : L.error ? "登录后才能用" : "还没开通，联系管理员", planPill)
-        + (L.plan === "official" ? useRow("模型", L.llm, official, tokens) + useRow("转写", L.asr, asrOfficial, minutes) + useRow("地图", L.map, mapOfficial, calls) : ""))
-      + section("每一项", (official
-      ? setRow("模型", "官方", smallBtn("c-model", "设置"))
-      : setRow("模型", `自己的网关 · <span class="mono">${esc(hostOf(cf.gateway))} · ${esc(cf.model_segment || "没填模型")}</span>`, `${pill(!!ks, ks ? "密钥已存" : "没有密钥")}${smallBtn("c-model", "设置")}`))
-      + setRow("转写服务", `${asrOfficial ? "官方" : `自建 · <span class="mono">${esc(hostOf(cf.transcribe_server))}</span>`} · 你叫「${esc(cf.speaker_name)}」${st.cloud_sync ? `<br>${esc(st.cloud_sync)}` : ""}`, smallBtn("c-asr", "设置"))
-      + setRow("高德地图", mapOfficial ? "官方" : "自己的 Key", `${mapOfficial ? "" : amap}${smallBtn("c-amap", "设置")}`)
-      + setRow("同步服务器", `<span class="mono">${esc(hostOf(cf.sync_server))}</span>${cf.sync_server === cf.default_sync_server ? " · 官方" : " · 自建"}`, smallBtn("c-sync", "更改", syncLocked ? `disabled title="登录着不能换，先在「账号」里退出"` : ""))
+    // 官方服务（模型代理、转写、地图中转）随旧账号体系一起停用：这里只留自备 Key
+    body = section("每一项",
+      setRow("模型", `自己的网关 · <span class="mono">${esc(hostOf(cf.gateway))} · ${esc(cf.model_segment || "没填模型")}</span>`, `${pill(!!ks, ks ? "密钥已存" : "没有密钥")}${smallBtn("c-model", "设置")}`)
+      + setRow("高德地图", "自己的 Key", `${amap}${smallBtn("c-amap", "设置")}`)
+      + setRow("同步", sy.configured ? `坚果云 · <span class="mono">${esc(sy.path || "/Beayy")}</span>` : "没连", smallBtn("c-sync", "设置"))
       );
   } else if (tab === "data") {
     body = SS.storage ? storageView(SS.storage) : `<div class="form">${emptyInline("在看数据存在哪……")}</div>`;
@@ -2184,11 +2148,6 @@ async function renderSettings() {
     }));
   }
   if (tab === "connect") {
-    if (!SS.llmLoading && (!SS.llm || Date.now() - SS.llmAt > 60e3)) {
-      SS.llmLoading = true;
-      call("llm_status").then((v) => { SS.llm = v; SS.llmAt = Date.now(); }).catch((x) => { SS.llm = { error: String(x) }; })
-        .finally(() => { SS.llmLoading = false; if (S.page === "settings" && SS.tab === "connect" && !document.querySelector(".dlg-root")) renderSettings(); });
-    }
     on("c-model", modelDialog);
     on("c-asr", asrDialog);
     on("c-amap", amapDialog);
@@ -2243,34 +2202,20 @@ function storageView(d) {
   return local + cloud + asr + repo + `<p class="note">${d.at ? `${hm(new Date(d.at).toISOString())} 取的，开着这一页每分钟更新。` : ""}</p>`;
 }
 
-/** 模型：官方（按账号开通，经同步服务代调，不用填密钥）或自己的网关（地址、模型、密钥；地址和模型有默认值，密钥不预填） */
+/** 模型：填自己的网关（地址、模型、密钥；地址和模型有默认值，密钥不预填）。官方代理已停用 */
 function modelDialog() {
   const cf = S.settings, ks = cf.api_key_source;
-  let mode = cf.model_mode === "official" ? "official" : "custom";
-  const L = SS.llm || {};
-  const state = L.error ? "要先在「账号」里登录。" : L.plan === "official" ? "这个账号已开通。" : L.plan === "stopped" ? "这个账号的官方服务已停用。" : "这个账号还没开通。";
   openDialog({
     title: "模型", ok: "保存",
-    body: `<div class="mx-field"><div class="mx-seg" role="tablist" id="md-mode">${[["official", "官方"], ["custom", "自己的网关"]].map(([k, v]) => `<button role="tab" aria-selected="${k === mode}" class="${k === mode ? "is-on" : ""}" data-v="${k}">${v}</button>`).join("")}</div></div>
-      <div id="md-official" ${mode === "official" ? "" : "hidden"}><p class="note">开通后不用填地址和密钥。${esc(state)}</p></div>
-      <div id="md-custom" class="stack" ${mode === "custom" ? "" : "hidden"}>`
-      + dlgField("gw", "网关地址", { value: cf.gateway, mono: true, ph: cf.default_gateway, help: "兼容 OpenAI 接口，到 /v1 为止" })
+    body: dlgField("gw", "网关地址", { value: cf.gateway, mono: true, ph: cf.default_gateway, help: "兼容 OpenAI 接口，到 /v1 为止" })
       + dlgField("md", "模型", { value: cf.model_segment, mono: true, ph: cf.default_model || "比如 gpt-4.1-mini", help: "10 分钟摘要和日总结都用它。" })
       + dlgField("key", "密钥", { type: "password", mono: true, ph: ks === "env" ? "在用环境变量里的" : ks ? KEEP : "sk-…", help: "" })
-      + (cf.default_gateway ? `<button class="mx-btn mx-btn--text mx-btn--sm" style="align-self:flex-start" id="md-reset">恢复默认地址和模型</button>` : "") + `</div>`,
+      + (cf.default_gateway ? `<button class="mx-btn mx-btn--text mx-btn--sm" style="align-self:flex-start" id="md-reset">恢复默认地址和模型</button>` : ""),
     onOpen: (el) => {
       const r = el.querySelector("#md-reset");
       if (r) r.onclick = () => { el.querySelector("#gw").value = cf.default_gateway; el.querySelector("#md").value = cf.default_model; };
-      el.querySelector("#md-mode").onclick = (e) => {
-        const b = e.target.closest("[data-v]"); if (!b) return;
-        mode = b.dataset.v;
-        el.querySelectorAll("#md-mode button").forEach((x) => { x.classList.toggle("is-on", x === b); x.setAttribute("aria-selected", x === b); });
-        el.querySelector("#md-official").hidden = mode !== "official";
-        el.querySelector("#md-custom").hidden = mode !== "custom";
-      };
     },
     submit: async (el) => {
-      if (mode === "official") { await saveSome({ model_mode: "official" }); SS.llm = null; return renderSettings(); }
       const gw = dlgVal(el, "gw").replace(/\/+$/, ""), md = dlgVal(el, "md"), key = dlgVal(el, "key");
       if (!isUrl(gw)) throw "网关地址要以 https:// 开头，比如 https://api.openai.com/v1";
       if (!md) throw "填一个模型名。";
@@ -2334,25 +2279,15 @@ function amapDialog() {
 }
 
 /** 同步服务器：默认官方的，自己部署了同步服务（app/sync-server）可以换。只能在登录前换 */
+/** 「同步」这一项的设置：跳到「账号」页去填坚果云凭据 */
 function syncServerDialog() {
-  const cf = S.settings;
-  openDialog({
-    title: "同步服务器", ok: "保存",
-    body: dlgField("ss", "地址", { value: cf.sync_server, mono: true, ph: cf.default_sync_server, help: `官方的是 ${esc(cf.default_sync_server)}，也可以填自己部署的` })
-      + `<button class="mx-btn mx-btn--text mx-btn--sm" style="align-self:flex-start" id="ss-reset">用官方的</button>`,
-    onOpen: (el) => { el.querySelector("#ss-reset").onclick = () => { el.querySelector("#ss").value = cf.default_sync_server; }; },
-    submit: async (el) => {
-      const v = dlgVal(el, "ss").replace(/\/+$/, "");
-      if (v && !isUrl(v)) throw "地址要以 https:// 开头。";
-      await saveSome({ sync_server: !v || v === cf.default_sync_server ? "" : v });
-      renderSettings();
-    },
-  });
+  SS.tab = "account";
+  renderSettings();
 }
 
 // ---------- 首次启动引导 ----------
 
-const OB = { step: 0, err: null, msg: null, busy: false, timer: null, mode: "official" };
+const OB = { step: 0, err: null, msg: null, busy: false, timer: null };
 
 async function renderOnboarding() {
   document.documentElement.classList.add("onboarding");
@@ -2376,21 +2311,21 @@ async function renderOnboarding() {
      ${permRow("accessibility", "辅助功能", "读取窗口标题和屏幕上的文字")}
      ${permRow("input_monitoring", "输入监控", "判断你在打字还是程序在操作")}
      ${permRow("full_disk_access", "完全磁盘访问（可选）", `读取 iPhone 的屏幕使用时间 · ${howto("screentime", "怎么设置")}`)}`,
-    `<h2>模型</h2><p class="ob-lead">摘要和日总结要用一个大模型。用官方的：账号开通后登录就能用，不用填；也可以填自己的网关（任何兼容 OpenAI 接口的服务）。不选也能先只记录，以后在设置里改。</p>
-     <div class="mx-seg" role="tablist" id="ob-mode" style="margin-bottom:var(--space-4)">${[["official", "用官方"], ["custom", "自己的网关"]].map(([k, v]) => `<button role="tab" aria-selected="${k === OB.mode}" class="${k === OB.mode ? "is-on" : ""}" data-v="${k}">${v}</button>`).join("")}</div>
-     ${OB.mode === "official" ? `<p class="note">下一步登录账号，开通后就能用</p>` : `<div class="stack"><div class="mx-field"><label for="ob-gw">接口地址</label><input class="mx-input mono" id="ob-gw" value="${esc(S.draft.gateway || "https://api.openai.com/v1")}"></div>
+    `<h2>模型</h2><p class="ob-lead">摘要和日总结要用一个大模型。填自己的网关（任何兼容 OpenAI 接口的服务）就行；不填也能先只记录，以后在设置里改。</p>
+     <div class="stack"><div class="mx-field"><label for="ob-gw">接口地址</label><input class="mx-input mono" id="ob-gw" value="${esc(S.draft.gateway || "https://api.openai.com/v1")}"></div>
        <div class="mx-field"><label for="ob-model">模型名</label><input class="mx-input mono" id="ob-model" value="${esc(S.draft.model_segment || "")}" placeholder="比如 gpt-4.1-mini"></div>
        <div class="mx-field"><label for="ob-key">密钥</label><input class="mx-input mono" id="ob-key" type="password" autocomplete="off" placeholder="${S.settings.has_api_key ? "已经存过一把，不改就留空" : "sk-…"}"></div>
-       <div class="btns sync-btns"><button class="mx-btn mx-btn--secondary mx-btn--sm" id="ob-test" ${OB.busy ? "disabled" : ""}>${OB.busy ? "测试中…" : "存下并测试一下"}</button></div></div>`}`,
+       <div class="btns sync-btns"><button class="mx-btn mx-btn--secondary mx-btn--sm" id="ob-test" ${OB.busy ? "disabled" : ""}>${OB.busy ? "测试中…" : "存下并测试一下"}</button></div></div>`,
+     `<h2>同步（可选）</h2><p class="ob-lead">有好几台设备，就填一下坚果云的邮箱和应用密码，记录会同步过去；只用这一台可以跳过。</p>
+      <div class="btns sync-btns"><button class="mx-btn mx-btn--secondary" id="ob-account">去连接坚果云</button></div>`,
     `<h2>同步（可选）</h2><p class="ob-lead">有好几台设备，就注册或登录一个账号；只用这一台可以跳过。</p>
      <div class="btns sync-btns"><button class="mx-btn mx-btn--secondary" id="ob-account">去登录或注册</button></div>`,
   ][OB.step];
   const last = OB.step === steps.length - 1;
   $app.innerHTML = `<div class="ob">${dots}<div class="ob-body">${body}${msg}</div>
     <div class="ob-nav">${OB.step ? `<button class="mx-btn mx-btn--text" id="ob-back">上一步</button>` : "<span></span>"}
-      <button class="mx-btn mx-btn--primary" id="ob-next">${last ? "开始使用" : OB.step === 2 && OB.mode === "custom" && !S.settings.has_api_key ? "先跳过" : "继续"}</button></div></div>`;
+      <button class="mx-btn mx-btn--primary" id="ob-next">${last ? "开始使用" : OB.step === 2 && !S.settings.has_api_key ? "先跳过" : "继续"}</button></div></div>`;
   const on = (id, f) => { const el = document.getElementById(id); if (el) el.onclick = f; };
-  on("ob-mode", (e) => { const b = e.target.closest("[data-v]"); if (b) { OB.mode = b.dataset.v; OB.err = OB.msg = null; renderOnboarding(); } });
   $app.querySelectorAll("[data-perm]").forEach((b) => (b.onclick = () => call("open_permission", { kind: b.dataset.perm })));
   // 授权这一步：每 2 秒看一次权限，用户从系统设置回来就更新
   clearInterval(OB.timer);
@@ -2419,8 +2354,7 @@ async function renderOnboarding() {
   };
   on("ob-account", () => finish("#/settings"));
   on("ob-next", async () => {
-    if (OB.step === 2 && OB.mode === "official") { S.draft = { ...S.draft, model_mode: "official" }; await call("save_settings", { settings: { model_mode: "official" } }); }
-    else if (OB.step === 2 && (document.getElementById("ob-model").value.trim() || document.getElementById("ob-key").value.trim())) { try { await saveModel(); } catch (x) { OB.err = String(x); return renderOnboarding(); } }
+    if (OB.step === 2 && (document.getElementById("ob-model").value.trim() || document.getElementById("ob-key").value.trim())) { try { await saveModel(); } catch (x) { OB.err = String(x); return renderOnboarding(); } }
     if (last) return finish("#/today");
     OB.step++; OB.err = OB.msg = null; renderOnboarding();
   });

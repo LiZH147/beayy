@@ -304,7 +304,8 @@ div.tl-row { grid-template-columns: 92px minmax(0, 1fr); }
 .mx-ico.lu { stroke-width: 1.75; }
 
 /* ---------- 时间花在哪：两列横条 ---------- */
-.work { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6); }
+.work { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); }
+.work > div { min-width: 0; }
 .work h4 { margin: 0 0 var(--space-2); font-size: 12px; font-weight: 400; color: var(--ink-4); }
 .bars { display: flex; flex-direction: column; gap: 6px; }
 .bar-row { display: grid; grid-template-columns: 16px 112px 1fr 40px 32px; gap: var(--space-2); align-items: center; padding: 2px 0; font-size: 13px; line-height: 20px; }
@@ -357,6 +358,8 @@ a.mx-btn { text-decoration: none; }
 .ac-msg { margin: var(--space-3) 0 0; }
 .mx-setting > .profile { flex: 1; min-width: 0; }
 .gen-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
+.summary-meta { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0 0 var(--space-4); padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); color: var(--ink-3); font-size: 12px; }
+.summary-meta .mx-btn { flex: none; }
 
 /* ---------- 首次启动引导：盖住侧栏，居中一栏 ---------- */
 :root.onboarding .mx-side, :root.onboarding .win-tools { display: none; }
@@ -570,7 +573,19 @@ a.mx-btn { text-decoration: none; }
   .tabs { overflow-x: auto; max-width: 100%; }
   .tb-sep { display: none; }
   .readouts { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .work { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
+  .work > div { min-width: 0; }
+  .bar-row { grid-template-columns: 16px minmax(0, 112px) minmax(24px, 1fr) 40px 32px; }
   .mx-setting { flex-wrap: wrap; }
   .mx-setting .btns { flex-wrap: wrap; }
   .mx-dialog { width: calc(100vw - 24px) !important; max-width: none; }
+}
+
+/* 极窄手机（如 320px）：时间线和地点列表也收窄固定列，避免正文被撑出横向滚动。 */
+@media (max-width: 380px) {
+  .tl-row > summary, div.tl-row { grid-template-columns: 64px minmax(0, 1fr) 16px; gap: var(--space-2); padding-left: 0; padding-right: 0; }
+  div.tl-row { grid-template-columns: 64px minmax(0, 1fr); }
+  .hour-in { margin-left: calc(64px + var(--space-2)); }
+  .visits .v-row { grid-template-columns: 84px minmax(0, 1fr) auto 28px; gap: var(--space-2); padding-left: 0; padding-right: 0; }
+  .utts li { grid-template-columns: 48px 44px minmax(0, 1fr); gap: var(--space-1); }
 }
