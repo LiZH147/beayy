@@ -18,6 +18,9 @@ mod sync;
 mod storage;
 #[path = "../../src-tauri/src/icons.rs"]
 mod icons;
+#[path = "../../src-tauri/src/daily.rs"]
+#[allow(dead_code)]
+mod daily;
 
 use beayy_core::{data_root, default_root, EventLog};
 use beayy_remote::Relay;
@@ -27,13 +30,14 @@ use std::ffi::{c_char, CStr, CString};
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
-/// 录音和停留点（账号同步）多久一轮
-const CLOUD_EVERY: Duration = Duration::from_secs(120);
+/// 录音和停留点（走坚果云）多久一轮。原来 2 分钟一轮，但每次都是 WebDAV 请求，
+/// 坚果云限 600 次/30 分钟，2 分钟一轮直接把额度点光，改成 1 小时
+const CLOUD_EVERY: Duration = Duration::from_secs(3600);
 
 static CLOUD: Mutex<String> = Mutex::new(String::new());
 static START: Once = Once::new();
 
-/// 这台手机在同步里的设备名：iosapp-<8 位十六进制>，第一次启动生成存在数据目录。
+/// 这台手机在同步里的设备名：android-<8 位十六进制>（iOS 是 iosapp-…），第一次启动生成存在数据目录。
 /// 不能和电脑那边的 iphone-…（屏幕使用、停留点）同名，否则同步会以为那是本机的、不下载
 fn device_id() -> String {
     let f = default_root().join("mobile_device");
@@ -43,10 +47,42 @@ fn device_id() -> String {
         }
     }
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let id = format!("iosapp-{:08x}", (t.subsec_nanos() ^ t.as_secs() as u32).wrapping_mul(2654435761));
+    let prefix = if cfg!(target_os = "android") { "android" } else { "iosapp" };
+    let id = format!("{prefix}-{:08x}", (t.subsec_nanos() ^ t.as_secs() as u32).wrapping_mul(2654435761));
     let _ = std::fs::create_dir_all(default_root());
     let _ = std::fs::write(&f, &id);
     id
+}
+
+/// 手机自己采集的事件写入器（Android 的前台应用、屏幕亮灭这些）。
+/// 用的是和电脑同一个 EventLog：分段规则（UTC 向下取整 10 分钟）、字段顺序、文件路径都一样，
+/// 所以手机写的分段电脑直接就能读，同步上去也不用额外转换。
+fn event_log() -> &'static beayy_core::EventLog {
+    static LOG: std::sync::OnceLock<beayy_core::EventLog> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| beayy_core::EventLog::new(data_root(), beayy_core::local_device()))
+}
+
+/// 批量写事件。args：{"events":[{"type":"window.changed","at":"2026-10-29T07:00:00.000Z","fields":{…}}]}
+/// at 可省（默认现在）；fields 里的键按电脑那边的命名（app_name、bundle_id、window_title…）
+fn record_events(a: &Map<String, Value>) -> Result<Value, String> {
+    let list = a.get("events").and_then(|v| v.as_array()).ok_or("少 events")?;
+    let log = event_log();
+    let mut n = 0;
+    for e in list.iter().take(5000) {
+        let Some(ty) = e.get("type").and_then(|v| v.as_str()) else { continue };
+        let at = e
+            .get("at")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&chrono::Utc));
+        let fields = match e.get("fields") {
+            Some(Value::Object(m)) => m.clone(),
+            _ => Map::new(),
+        };
+        log.write(ty, fields, at);
+        n += 1;
+    }
+    Ok(json!({"written": n, "device": beayy_core::local_device()}))
 }
 
 /// 网页报错写进数据目录 logs/web.txt（手机上没有开发者工具，排查用）
@@ -59,10 +95,99 @@ fn web_log(text: &str) {
     }
 }
 
+/// 外壳报上来的机型（安卓：Build.BRAND/MODEL、系统版本）。
+/// 写一条 `device.info` 进自己的分段——分段本来就会同步，电脑那边不用另开通道就能显示型号。
+fn set_device_info(a: &Map<String, Value>) -> Result<Value, String> {
+    let mut f = Map::new();
+    for k in ["brand", "model", "android", "sdk"] {
+        if let Some(v) = a.get(k) {
+            if !v.is_null() {
+                f.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    f.insert("platform".into(), json!(if cfg!(target_os = "android") { "android" } else { "ios" }));
+    *DEVICE_INFO.lock().unwrap() = Some(Value::Object(f.clone()));
+    // 一个进程只写一次，别把事件流刷满
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| event_log().write("device.info", f, None));
+    Ok(json!({ "ok": true }))
+}
+
+/// 外壳报上来的机型（只存在内存里，界面要看的时候用）
+static DEVICE_INFO: Mutex<Option<Value>> = Mutex::new(None);
+
+/// 暂停记录：写一个标记文件（里面是「恢复的时刻」毫秒，0 表示一直暂停）。
+/// 外壳的前台服务每轮读一次，暂停时就不采集；到点自动恢复，重启手机也不会丢。
+fn set_paused(a: &Map<String, Value>) -> Result<Value, String> {
+    let paused = a.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+    let minutes = a.get("minutes").and_then(|v| v.as_i64());
+    let root = data_root();
+    let f = root.join("capture_paused");
+    if paused {
+        let _ = std::fs::create_dir_all(&root);
+        let until = minutes.map(|m| chrono::Utc::now().timestamp_millis() + m * 60_000).unwrap_or(0);
+        std::fs::write(&f, until.to_string()).map_err(|e| format!("写入暂停标记失败：{e}"))?;
+    } else {
+        let _ = std::fs::remove_file(&f);
+    }
+    Ok(json!({"paused": paused_now()}))
+}
+
+/// 现在是不是暂停中（记的时刻过了就自动解除，顺手把文件删掉）
+pub fn paused_now() -> bool {
+    let f = data_root().join("capture_paused");
+    let Ok(s) = std::fs::read_to_string(&f) else { return false };
+    let until: i64 = s.trim().parse().unwrap_or(0);
+    if until == 0 {
+        return true; // 一直暂停
+    }
+    if chrono::Utc::now().timestamp_millis() < until {
+        return true;
+    }
+    let _ = std::fs::remove_file(&f); // 到点了，自动恢复
+    false
+}
+
+/// 采集状态：安卓外壳（前台服务、权限页）更新，界面的「记录中／缺权限」照这个显示
+static CAPTURE: Mutex<Option<Value>> = Mutex::new(None);
+
+fn set_capture_state(a: &Map<String, Value>) -> Result<Value, String> {
+    let mut g = CAPTURE.lock().unwrap();
+    *g = Some(Value::Object(a.clone()));
+    Ok(json!({"ok": true}))
+}
+
+/// 今天（本地日期）本机记了多少条：只数本机设备目录里属于今天的那些分段，别去扫全量
+fn events_today() -> u64 {
+    let dir = data_root().join("devices").join(beayy_core::local_device()).join("segments");
+    let today = chrono::Local::now().date_naive();
+    let mut n = 0u64;
+    let Ok(rd) = std::fs::read_dir(&dir) else { return 0 };
+    for e in rd.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(t) = chrono::NaiveDateTime::parse_from_str(&name, "%Y-%m-%dT%H-%M-%SZ").ok() else { continue };
+        let t = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(t, chrono::Utc).with_timezone(&chrono::Local);
+        if t.date_naive() != today && (t + chrono::Duration::minutes(10)).date_naive() != today {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(e.path().join("events.jsonl")) {
+            n += bytes.iter().filter(|c| **c == b'\n').count() as u64;
+        }
+    }
+    n
+}
+
 /// 手机版的状态：没有采集、没有权限，只有同步和录音的进度
 fn get_status() -> Value {
     json!({
-        "mobile": true, "capturing": false, "paused": false, "permissions": {}, "events_today": 0,
+        "mobile": true,
+        "platform": if cfg!(target_os = "android") { "android" } else { "ios" },
+        "capturing": CAPTURE.lock().unwrap().as_ref().map(|c| c["recording"].as_bool().unwrap_or(false)).unwrap_or(false),
+        "paused": paused_now(),
+        "permissions": CAPTURE.lock().unwrap().clone().map(|c| c["permissions"].clone()).unwrap_or_else(|| json!({})),
+        "capture": CAPTURE.lock().unwrap().clone().unwrap_or(Value::Null),
+        "events_today": events_today(),
         "device": beayy_core::local_device(), "version": env!("CARGO_PKG_VERSION"),
         "cloud_sync": CLOUD.lock().unwrap().clone(), "relay_sync": "", "login_item": false,
     })
@@ -73,7 +198,9 @@ fn start() {
     START.call_once(|| {
         std::env::set_var("BEAYY_DEVICE", device_id());
         let root = data_root();
-        // 同步日志不放进 devices/：手机不是一台采集设备，放进去设备页会把它当「这台」、去查电脑那些权限
+        // iOS 只当阅读端：同步日志不放进 devices/，否则设备页会把它当「这台」、去查电脑那些权限。
+        // Android 是自己采集的（前台应用、屏幕亮灭），设备目录里就是真数据，一个字都不能删
+        #[cfg(not(target_os = "android"))]
         let _ = std::fs::remove_dir_all(root.join("devices").join(beayy_core::local_device()));
         sync::start(Arc::new(EventLog::new(root.join("mobile"), beayy_core::local_device())));
         std::thread::spawn(move || {
@@ -110,6 +237,23 @@ fn dispatch(cmd: &str, a: &Map<String, Value>) -> Result<Value, String> {
     match cmd {
         "get_status" => ok(get_status()),
         "web_log" => { web_log(&arg::<String>(a, "text")?); ok(()) }
+        "record_events" => record_events(a),
+        "set_capture_state" => set_capture_state(a),
+        "set_paused" => ok(set_paused(a)?),
+        "set_device_info" => set_device_info(a),
+        "generate_daily" => {
+            let d = chrono::NaiveDate::parse_from_str(&arg::<String>(a, "date")?, "%Y-%m-%d").map_err(|e| e.to_string())?;
+            ok(daily::generate(d)?)
+        }
+        // 电脑上那几个只有桌面才有的命令：手机版给个「没有」的答复，界面照常能画
+        "update_status" => ok(json!({"disabled": true})),
+        "phone_read_now" => ok(Value::Null),
+        "open_data_dir" => ok(Value::Null),
+        "native_status" => ok(json!({"available": false})),
+        "native_action" => Err("手机版没有这个操作".into()),
+        "set_login_item" => ok(Value::Null),
+        "set_api_key" => ok(data::set_api_key(arg(a, "key")?)?),
+        "set_relay_token" => ok(data::set_relay_token(arg(a, "token")?)?),
         "list_days" => ok(data::list_days()),
         "get_day" => ok(data::get_day(arg(a, "date")?)),
         "get_rules" => ok(data::get_rules()),
@@ -143,15 +287,12 @@ fn dispatch(cmd: &str, a: &Map<String, Value>) -> Result<Value, String> {
         "get_icons" => ok(wait(icons::get_icons(arg(a, "ids")?, arg(a, "phone")?))),
         "sync_status" => ok(sync::sync_status()),
         "sync_now" => ok(wait(sync::sync_now())?),
-        "account_signup" => ok(wait(sync::account_signup(arg(a, "invite")?, arg(a, "email")?, arg(a, "password")?))?),
-        "account_login" => ok(wait(sync::account_login(arg(a, "email")?, arg(a, "password")?))?),
-        "account_claim" => ok(wait(sync::account_claim(arg(a, "email")?, arg(a, "password")?))?),
-        "account_recover" => ok(wait(sync::account_recover(arg(a, "email")?, arg(a, "code")?, arg(a, "password")?))?),
-        "account_password" => ok(wait(sync::account_password(arg(a, "password")?))?),
-        "account_info" => ok(wait(sync::account_info())?),
-        "account_remove_device" => ok(wait(sync::account_remove_device(arg(a, "id")?))?),
-        "account_logout" => ok(wait(sync::account_logout())),
-        "account_recovery_code" => ok(sync::account_recovery_code()),
+        "sync_connect" => ok(wait(sync::sync_connect(arg(a, "url")?, arg(a, "email")?, arg(a, "password")?, arg(a, "path")?))?),
+        "sync_disconnect" => {
+            wait(sync::sync_disconnect());
+            ok(())
+        }
+        "sync_backfill" => ok(wait(sync::sync_backfill(arg(a, "days")?))?),
         _ => Err(format!("手机版没有这个功能：{cmd}")),
     }
 }
@@ -163,15 +304,58 @@ fn dispatch(cmd: &str, a: &Map<String, Value>) -> Result<Value, String> {
 /// cmd、args 要是有效的、以 0 结尾的 UTF-8 字符串
 #[no_mangle]
 pub unsafe extern "C" fn beayy_call(cmd: *const c_char, args: *const c_char) -> *mut c_char {
-    start();
     let cmd = CStr::from_ptr(cmd).to_string_lossy().to_string();
-    let args: Map<String, Value> = serde_json::from_str(&CStr::from_ptr(args).to_string_lossy()).unwrap_or_default();
-    let out = match std::panic::catch_unwind(|| dispatch(&cmd, &args)) {
+    let args = CStr::from_ptr(args).to_string_lossy().to_string();
+    CString::new(call_json(&cmd, &args)).unwrap_or_default().into_raw()
+}
+
+/// 命令名 + JSON 参数 → JSON 结果（{\"ok\":…} 或 {\"err\":…}）。
+/// iOS 走上面的 C 接口、Android 走下面的 JNI，两边最后都落到这里；出错也不会把进程带崩。
+pub fn call_json(cmd: &str, args: &str) -> String {
+    start();
+    let a: Map<String, Value> = serde_json::from_str(args).unwrap_or_default();
+    let out = match std::panic::catch_unwind(|| dispatch(cmd, &a)) {
         Ok(Ok(v)) => json!({ "ok": v }),
         Ok(Err(e)) => json!({ "err": e }),
         Err(_) => json!({ "err": format!("{cmd} 出错了") }),
     };
-    CString::new(out.to_string()).unwrap_or_default().into_raw()
+    out.to_string()
+}
+
+/// Android：外壳启动时先把私有数据目录递进来（安卓上 HOME 是 "/"，不能靠它猜）。
+/// 必须在任何 beayy_call 之前调；set_var 只在进程启动早期安全，这里正是那个时刻
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_fengli_beayy_Native_init<'l>(
+    mut env: jni::JNIEnv<'l>,
+    _class: jni::objects::JClass<'l>,
+    path: jni::objects::JString<'l>,
+) {
+    if let Ok(s) = env.get_string(&path) {
+        let dir = String::from(s);
+        if !dir.is_empty() {
+            std::env::set_var("BEAYY_DATA_ROOT", &dir);
+            std::env::set_var("HOME", &dir);
+        }
+    }
+}
+
+/// Android：Java 侧 com.fengli.beayy.Native.call(cmd, argsJson) 落到这里。
+/// 和 beayy_call 同一套实现，返回的是 Java 字符串（由 JVM 管理，不用 beayy_free）
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_fengli_beayy_Native_call<'l>(
+    mut env: jni::JNIEnv<'l>,
+    _class: jni::objects::JClass<'l>,
+    cmd: jni::objects::JString<'l>,
+    args: jni::objects::JString<'l>,
+) -> jni::sys::jstring {
+    let cmd: String = env.get_string(&cmd).map(|s| s.into()).unwrap_or_default();
+    let args: String = env.get_string(&args).map(|s| s.into()).unwrap_or_default();
+    match env.new_string(call_json(&cmd, &args)) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// 启动后台同步（app 启动时调一次；beayy_call 也会顺带启动）

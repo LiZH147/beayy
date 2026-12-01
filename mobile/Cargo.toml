@@ -7,7 +7,8 @@ license.workspace = true
 
 [lib]
 name = "beayy_mobile"
-crate-type = ["staticlib", "rlib"]
+# iOS 用 staticlib（Xcode 链进去）；Android 要 cdylib（libbeayy_mobile.so）
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 serde.workspace = true
@@ -18,5 +19,15 @@ beayy-summary.workspace = true
 beayy-sync.workspace = true
 beayy-remote.workspace = true
 regex = "1"
-ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
 pollster = "0.4"
+
+# 分平台：电脑用系统证书库（native-tls：Windows SChannel、macOS Security 框架，不用编 C）；
+# Android 上没有 native-tls（那套要 OpenSSL），换 rustls + 打包进去的根证书。配置在 beayy_core::tls()
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
+# Java 侧（Kotlin/Java 无所谓，JNI 符号一样）经这里调进来；iOS 走 C 接口，不需要
+jni = "0.21"
+
