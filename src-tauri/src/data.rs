@@ -107,6 +107,8 @@ struct PhoneEv {
     t: f64,
     start: bool,
     bundle: String,
+    /// 哪台设备记的（iphone-…／android-…）。手机页要按设备分型号显示
+    dev: String,
 }
 
 /// iPhone 记录要读 2 千多个分段文件（约 1 秒），app 里缓存 60 秒；新同步来的记录最多晚 1 分钟出现在页面上
@@ -125,26 +127,162 @@ fn phone_events() -> std::sync::Arc<Vec<PhoneEv>> {
     v
 }
 
+/// 「手机」是随身设备：iPhone（系统给的成对 `app.focus`）和安卓（我们自己采的 `app.activated`）都算，
+/// 两个都在用的时候时长加起来、拿起次数也合起来。安卓的部分靠 `android_spans` 补出「结束」。
 fn read_phone_events() -> Vec<PhoneEv> {
     let mut out = Vec::new();
     let devices = default_root().join("devices");
     let Ok(devs) = fs::read_dir(&devices) else { return out };
-    for dev in devs.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("iphone-")) {
+    for dev in devs.filter_map(|e| e.ok()) {
+        let id = dev.file_name().to_string_lossy().to_string();
+        let (is_ios, is_droid) = (id.starts_with("iphone-"), id.starts_with("android-"));
+        if !is_ios && !is_droid {
+            continue;
+        }
+        // -m 是手机版同步客户端自己算的那份（录音、停留点），不是「手机用了哪个 app」，别混进来
+        if id.ends_with("-m") {
+            continue;
+        }
         let Ok(segs) = fs::read_dir(dev.path().join("segments")) else { continue };
-        for seg in segs.filter_map(|e| e.ok()) {
-            let Ok(bytes) = fs::read(seg.path().join("events.jsonl")) else { continue };
-            for line in String::from_utf8_lossy(&bytes).lines() {
-                let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
-                if e["event_type"] == "app.focus" {
-                    if let (Some(t), Some(b)) = (e["biome_time"].as_f64(), e["bundle_id"].as_str()) {
-                        out.push(PhoneEv { t, start: e["state"] == "start", bundle: b.into() });
+        let mut segs: Vec<PathBuf> = segs.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        segs.sort();
+        if is_ios {
+            for seg in &segs {
+                let Ok(bytes) = fs::read(seg.join("events.jsonl")) else { continue };
+                for line in String::from_utf8_lossy(&bytes).lines() {
+                    let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
+                    if e["event_type"] == "app.focus" {
+                        if let (Some(t), Some(b)) = (e["biome_time"].as_f64(), e["bundle_id"].as_str()) {
+                            out.push(PhoneEv { t, start: e["state"] == "start", bundle: b.into(), dev: id.clone() });
+                        }
                     }
                 }
             }
+        } else {
+            android_spans(&id, &segs, &mut out);
         }
     }
     out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
     out
+}
+
+/// 安卓没有「app 结束」事件，只有「切到哪个 app」「每分钟一次心跳」「息屏/锁屏」。
+/// 折成成对的 PhoneEv：下一个 app.activated（或息屏、或最后一条心跳）就是上一个的结束。
+/// app 名字用系统给的标签（中文名），不用包名——包名在界面上没人认得。
+fn android_spans(id: &str, segs: &[PathBuf], out: &mut Vec<PhoneEv>) {
+    const TOUCH: &[&str] = &["app.activated", "heartbeat"];
+    let mut rows: Vec<(f64, String, bool)> = Vec::new(); // (时刻, app 标签, 是不是切换)
+    for seg in segs {
+        let Ok(bytes) = fs::read(seg.join("events.jsonl")) else { continue };
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
+            let ty = e["event_type"].as_str().unwrap_or("");
+            let is_switch = ty == "app.activated";
+            if !is_switch && !TOUCH.contains(&ty) && !ty.starts_with("screen.") {
+                continue;
+            }
+            // 息屏/锁屏当成「这一刻结束」，用一个空标签表示
+            let label = if ty.starts_with("screen.") {
+                String::new()
+            } else {
+                let name = e["app_name"].as_str().unwrap_or("").trim();
+                if name.is_empty() { e["bundle_id"].as_str().unwrap_or("").to_string() } else { name.to_string() }
+            };
+            let Some(t) = ts_of(&e["timestamp"]) else { continue };
+            let t = (t.timestamp_millis() as f64) / 1000.0;
+            rows.push((t, label, is_switch));
+        }
+    }
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let mut open: Option<(String, f64)> = None;
+    let mut last_touch = 0.0f64;
+    for (t, label, is_switch) in rows {
+        if label.is_empty() {
+            // 息屏/锁屏：手上这个 app 到此为止
+            if let Some((name, a)) = open.take() {
+                if t > a {
+                    out.push(PhoneEv { t, start: false, bundle: name, dev: id.into() });
+                }
+            }
+            last_touch = last_touch.max(t);
+            continue;
+        }
+        if is_switch {
+            // 切走上一个，切到这个
+            if let Some((name, a)) = open.take() {
+                if t > a {
+                    out.push(PhoneEv { t, start: false, bundle: name, dev: id.into() });
+                }
+            }
+            out.push(PhoneEv { t, start: true, bundle: label.clone(), dev: id.into() });
+            open = Some((label, t));
+        }
+        last_touch = last_touch.max(t);
+    }
+    // 最后一次切换还在前台：用最后一条心跳收尾（没有心跳就按一分钟）
+    if let Some((name, a)) = open {
+        let z = last_touch.max(a + 60.0);
+        out.push(PhoneEv { t: z, start: false, bundle: name, dev: id.into() });
+    }
+}
+
+/// 设备自己报上来的型号：安卓外壳启动时写一条 `device.info`（随分段同步过来，不用另开一条同步通道）。
+/// 只在最新的几十个分段里倒着找，缓存 5 分钟——设备页、今天页刷新时不会把分段全读一遍。
+fn device_model(id: &str) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    type Cache = Mutex<HashMap<String, (Instant, Option<String>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some((t, v)) = g.get(id) {
+            if t.elapsed() < Duration::from_secs(300) {
+                return v.clone();
+            }
+        }
+    }
+    let dir = default_root().join("devices").join(id).join("segments");
+    let mut segs: Vec<PathBuf> = fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
+    segs.sort();
+    let mut found: Option<String> = None;
+    for seg in segs.iter().rev().take(40) {
+        if found.is_some() {
+            break;
+        }
+        let Ok(bytes) = fs::read(seg.join("events.jsonl")) else { continue };
+        for line in String::from_utf8_lossy(&bytes).lines().rev() {
+            let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
+            if e["event_type"] != "device.info" {
+                continue;
+            }
+            let model = e["model"].as_str().unwrap_or("").trim().to_string();
+            let brand = e["brand"].as_str().unwrap_or("").trim().to_string();
+            if model.is_empty() {
+                continue;
+            }
+            // 「Xiaomi Pad 6」这种已经带牌子了就不重复写
+            found = Some(if !brand.is_empty() && !model.to_lowercase().contains(&brand.to_lowercase()) { format!("{brand} {model}") } else { model });
+            break;
+        }
+    }
+    if let Ok(mut g) = cache.lock() {
+        g.insert(id.to_string(), (Instant::now(), found.clone()));
+    }
+    found
+}
+
+/// 手机上显示的名字：知道型号就写型号，不知道再退回设备默认名
+fn phone_show_name(id: &str) -> String {
+    if let Some(m) = device_model(id) {
+        return m;
+    }
+    if let Some(rest) = id.strip_prefix("iphone-") {
+        return format!("iPhone · {rest}");
+    }
+    if let Some(rest) = id.strip_prefix("android-") {
+        return format!("安卓 · {rest}");
+    }
+    id.to_string()
 }
 
 fn day_bounds(date: NaiveDate) -> (DateTime<Local>, DateTime<Local>) {
@@ -162,16 +300,22 @@ fn phone_day(ev: &[PhoneEv], date: NaiveDate, names: &HashMap<String, String>) -
     let dawn_end = (s + Duration::hours(5)).timestamp() as f64;
     let synced = ev.iter().map(|x| x.t).fold(f64::MIN, f64::max);
     let mut spans: Vec<(f64, f64, String)> = Vec::new();
-    let mut opened: HashMap<&str, f64> = HashMap::new();
+    let mut opened: HashMap<&str, (f64, &str)> = HashMap::new();
+    // 按设备分的时长：手机页要写「型号 · 多久」
+    let mut by_dev: HashMap<&str, f64> = HashMap::new();
     // 事件已按时间排好：只看当天前 1 天到当天结束这一段（跨午夜的前台区间要从前一天开始配对），不必每天扫全部记录
     let lo = ev.partition_point(|x| x.t < s0 - 86_400.0);
     let hi = ev.partition_point(|x| x.t <= e0 + 86_400.0);
     for x in &ev[lo..hi] {
         if x.start {
-            opened.insert(&x.bundle, x.t);
-        } else if let Some(a) = opened.remove(x.bundle.as_str()) {
+            opened.insert(&x.bundle, (x.t, x.dev.as_str()));
+        } else if let Some((a, d)) = opened.remove(x.bundle.as_str()) {
             if x.t > s0 && a < e0 {
-                spans.push((a.max(s0), x.t.min(e0), x.bundle.clone()));
+                let (a2, z2) = (a.max(s0), x.t.min(e0));
+                spans.push((a2, z2, x.bundle.clone()));
+                if x.bundle != LOCK_ID {
+                    *by_dev.entry(d).or_default() += z2 - a2;
+                }
             }
         }
     }
@@ -193,6 +337,9 @@ fn phone_day(ev: &[PhoneEv], date: NaiveDate, names: &HashMap<String, String>) -
         *hours.entry(format!("{h:02}")).or_default() += z - a;
     }
     let sessions = phone_sessions(&used, names);
+    let mut devs: Vec<(&str, f64)> = by_dev.into_iter().filter(|(_, s)| *s >= 60.0).collect();
+    devs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    let phone_devs: Vec<Value> = devs.iter().take(6).map(|(d, s)| json!({ "id": d, "name": phone_show_name(d), "sec": s.round() as i64 })).collect();
     let mut apps: Vec<(&str, f64)> = by_app.into_iter().filter(|(_, v)| *v >= 60.0).collect();
     apps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     Some(json!({
@@ -204,6 +351,8 @@ fn phone_day(ev: &[PhoneEv], date: NaiveDate, names: &HashMap<String, String>) -
         "hours": hours.into_iter().map(|(k, v)| (k, json!(v.round() as i64))).collect::<Map<_, _>>(),
         "synced_until": utc_iso(Utc.timestamp_opt(synced as i64, 0).unwrap()),
         "sessions": sessions,
+        // 这段时间是哪几台手机：型号 + 各自多久（取不到型号的退回设备默认名）
+        "devices": phone_devs,
     }))
 }
 
@@ -1251,8 +1400,8 @@ pub fn get_settings() -> Value {
         "transcribe_server": beayy_remote::cloud::transcribe_server(),
         "default_transcribe_server": beayy_core::DEFAULT_TRANSCRIBE,
         "speaker_name": beayy_remote::cloud::speaker_name(),
-        "sync_server": crate::sync::server(),
-        "default_sync_server": beayy_sync::DEFAULT_SERVER,
+        // 同步改成直连坚果云：地址、邮箱、应用密码、目录由 sync_connect 收，这里只回显状态
+        "sync": beayy_sync::status(&beayy_core::data_root()),
         "repo_path": get("repo_path", ""),
         "onboarded": s.get("onboarded").and_then(Value::as_bool).unwrap_or(false),
         // 默认值和采集端一致（beayy-capture 的 DEFAULT_BLOCKLIST）：Windows 按 exe 文件名
@@ -1272,12 +1421,11 @@ pub fn get_settings() -> Value {
 #[cfg_attr(not(beayy_mobile), tauri::command)]
 pub fn save_settings(settings: Value) -> Result<(), String> {
     let mut s = read_settings_raw();
-    let map = [("gateway", "gateway"), ("model_segment", "summary_model"), ("model_daily", "daily_model"), ("repo_path", "repo_path"), ("blocklist", "blacklist"), ("onboarded", "onboarded"), ("relay_server", "relay_server"), ("sync_server", "sync_server"), ("transcribe_server", "transcribe_server"), ("speaker_name", "speaker_name"), ("model_mode", "model_mode"), ("map_mode", "map_mode")];
+    let map = [("gateway", "gateway"), ("model_segment", "summary_model"), ("model_daily", "daily_model"), ("repo_path", "repo_path"), ("blocklist", "blacklist"), ("onboarded", "onboarded"), ("relay_server", "relay_server"), ("transcribe_server", "transcribe_server"), ("speaker_name", "speaker_name"), ("model_mode", "model_mode"), ("map_mode", "map_mode")];
     for (from, to) in map {
         if let Some(mut v) = settings.get(from).cloned() {
             // 同步服务器、转写服务填的就是官方的，存成空（官方地址以后变了跟着变）
-            if (from == "sync_server" && v.as_str().map(|x| x.trim_end_matches('/')) == Some(beayy_sync::DEFAULT_SERVER))
-                || (from == "transcribe_server" && v.as_str().map(|x| x.trim_end_matches('/')) == Some(beayy_core::DEFAULT_TRANSCRIBE))
+            if from == "transcribe_server" && v.as_str().map(|x| x.trim_end_matches('/')) == Some(beayy_core::DEFAULT_TRANSCRIBE)
             {
                 v = json!("");
             }
@@ -1473,9 +1621,11 @@ fn read_devices() -> Vec<Value> {
             first = ev.first().and_then(|x| Utc.timestamp_opt(x.t as i64, 0).single());
             last = ev.last().and_then(|x| Utc.timestamp_opt(x.t as i64, 0).single());
         }
+        let model = device_model(&id);
         let default_name = match kind.as_str() {
             "mac" => format!("Mac · {}", &id[4..]),
-            "iphone" => format!("iPhone · {}", &id[7..]),
+            "iphone" => model.clone().map(|m| format!("iPhone · {m}")).unwrap_or_else(|| format!("iPhone · {}", &id[7..])),
+            "android" => model.clone().unwrap_or_else(|| id.clone()),
             "win" => format!("Windows · {}", &id[4..]),
             "watch" => format!("Apple Watch · {}", &id[6..]),
             _ => id.clone(),
@@ -1483,7 +1633,7 @@ fn read_devices() -> Vec<Value> {
         let name = custom.get(&id).cloned().unwrap_or_else(|| default_name.clone());
         out.push(json!({
             "synced": synced.contains(&id),
-            "id": id, "kind": kind, "name": name, "default_name": default_name, "custom": custom.contains_key(&id), "this": id == me,
+            "id": id, "kind": kind, "name": name, "default_name": default_name, "model": model, "custom": custom.contains_key(&id), "this": id == me,
             "first": first.map(utc_iso), "last": last.map(utc_iso),
             "events": events, "bytes": bytes,
         }));
@@ -1499,7 +1649,8 @@ fn read_devices() -> Vec<Value> {
 #[cfg_attr(not(beayy_mobile), tauri::command)]
 pub fn get_profile() -> Value {
     let s = read_settings_raw();
-    let email = beayy_sync::load(&beayy_core::data_root()).and_then(|a| a.email);
+    // 坚果云的登录邮箱，@ 前面那段当默认名字
+    let email = beayy_sync::load(&beayy_core::data_root()).map(|c| c.dav.user);
     let name = s.get("profile_name").and_then(Value::as_str).filter(|x| !x.is_empty()).map(String::from)
         .or_else(|| email.as_ref().map(|e| e.split('@').next().unwrap_or("").to_string()))
         .unwrap_or_else(|| "我".into());
@@ -1529,8 +1680,9 @@ pub async fn save_profile(name: String, avatar: Option<String>) -> Result<(), St
     }
     let name: String = name.trim().chars().take(40).collect();
     let root = beayy_core::data_root();
-    let updated = if beayy_sync::load(&root).map(|a| a.email.is_some()).unwrap_or(false) {
-        beayy_sync::set_profile(&root, &name, avatar.as_deref())?
+    // 连着网盘就把名字和头像也传上去（named/account/profile.json），别的设备同步下来
+    let updated = if beayy_sync::load(&root).is_some() {
+        crate::sync::push_profile(&name, avatar.as_deref())?
     } else {
         Utc::now().timestamp_millis()
     };
@@ -1588,10 +1740,8 @@ pub fn set_project_domain(project: String, domain: String) -> Result<(), String>
 /// {plan: null|"official"|"stopped", month, llm: {used, quota}, asr: {used, quota}（秒）, map: {used, quota}（次）}；没登录返回 {error}
 #[cfg_attr(not(beayy_mobile), tauri::command)]
 pub async fn llm_status() -> Value {
-    match beayy_sync::account(&beayy_core::data_root()) {
-        Ok(a) => a.get("services").cloned().unwrap_or(json!({"plan": null})),
-        Err(e) => json!({"error": e}),
-    }
+    // 官方服务的配额查询走旧账号体系，已经停用；模型改成用户自备地址和密钥
+    json!({"plan": null, "disabled": true})
 }
 
 #[cfg_attr(not(beayy_mobile), tauri::command)]

@@ -1,6 +1,6 @@
 //! 日总结：app 自己用当天的数据写，不依赖外部脚本。
 //! 数字（在电脑前、手机、领域和项目、类型、规矩守没守住）由代码算好填进去；模型只写一句话、做成了什么、偏离、明天。
-//! 写到 Beayy/daily/日总结_YYYYMMDD.md。每天 21:30 写当天，次日 0:15 用完整的一天重写一次；页面上也可以随时生成。
+//! 写到 Beayy/daily/日总结_YYYYMMDD.md。每天 23:30 写当天，次日 0:15 用完整的一天重写一次；页面上也可以随时生成。
 
 use beayy_core::default_root;
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
@@ -217,13 +217,13 @@ pub fn generate(date: NaiveDate) -> Result<String, String> {
 }
 
 /// 页面上「现在生成」
-#[tauri::command]
+#[cfg_attr(not(beayy_mobile), tauri::command)]
 pub async fn generate_daily(date: String) -> Result<String, String> {
     let d = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|e| e.to_string())?;
     generate(d)
 }
 
-/// 定时：每天 21:30 写当天；次日 0:15 以后，前一天那份如果是当天晚上写的，用完整的一天重写一次
+/// 定时：每天 23:30 写当天；次日 0:15 以后，前一天那份如果是当天晚上写的，用完整的一天重写一次
 pub fn start(paused: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(60));
@@ -232,7 +232,7 @@ pub fn start(paused: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         }
         let now = Local::now();
         let today = now.date_naive();
-        if (now.hour(), now.minute()) >= (21, 30) && !path_of(today).exists() {
+        if (now.hour(), now.minute()) >= (23, 30) && !path_of(today).exists() {
             let _ = generate(today);
         }
         if (now.hour(), now.minute()) >= (0, 15) {

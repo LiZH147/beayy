@@ -11,4 +11,11 @@ beayy-sync.workspace = true
 base64 = "0.22"
 serde_json.workspace = true
 chrono.workspace = true
+
+# 分平台：电脑用系统证书库（native-tls：Windows SChannel、macOS Security 框架，不用编 C）；
+# Android 上没有 native-tls（那套要 OpenSSL），换 rustls + 打包进去的根证书。配置在 beayy_core::tls()
+[target.'cfg(not(target_os = "android"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }

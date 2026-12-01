@@ -45,7 +45,16 @@ pub const DEFAULT_TRANSCRIBE: &str = match option_env!("BEAYY_DEFAULT_TRANSCRIBE
 };
 
 /// 正式数据根（不管影子模式），读 iPhone 对数、读摘要时用
+///
+/// 手机版由外壳把根目录塞进 `BEAYY_DATA_ROOT`（安卓只有 app 私有目录能写；HOME 在旧机器上指向 `/`，
+/// 套 Linux 那套 `Library/Application Support` 规则会落到读不到的地方）。所以这里也认这个变量，
+/// 不然「写」用 data_root()、「读」用 default_root()，两边不是同一个目录，界面就永远是空的。
 pub fn default_root() -> PathBuf {
+    if let Ok(p) = std::env::var("BEAYY_DATA_ROOT") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
@@ -56,6 +65,25 @@ pub fn default_root() -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         PathBuf::from(home).join("Library/Application Support/Beayy")
     }
+}
+
+/// HTTPS 用的 TLS 配置：电脑上走系统证书库（Windows 是 schannel、macOS 是 Security framework），
+/// Android 上没有 native-tls（那套要 OpenSSL），换成 rustls + 打包进去的根证书（webpki-roots）。
+/// 所有联网的地方都从这里取，别各写一份——证书策略不一致最容易出「这台机器能同步、那台不行」。
+#[cfg(not(target_os = "android"))]
+pub fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build()
+}
+
+#[cfg(target_os = "android")]
+pub fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::WebPki)
+        .build()
 }
 
 pub fn shadow_mode() -> bool {

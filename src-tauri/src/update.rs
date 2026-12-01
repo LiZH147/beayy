@@ -18,7 +18,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::AppHandle;
 
-const BASE: &str = "https://sync.beayy.com/update/";
+/// 更新包地址。原来放在自己的 Cloudflare（sync.beayy.com），同步改成本机坚果云后那个服务不部署了，
+/// 留空＝不自动更新（设置页会显示「没有配置更新地址」）。要恢复就把地址填回来。
+const BASE: &str = "";
 #[cfg(target_os = "macos")]
 const TEAM: &str = "8R7XUVNM53";
 
@@ -58,7 +60,7 @@ fn platform() -> &'static str {
 fn agent(secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .tls_config(beayy_core::tls())
         .timeout_global(Some(Duration::from_secs(secs)))
         .build()
         .into()
@@ -111,6 +113,9 @@ pub fn check() -> Value {
 }
 
 fn check_inner() -> Result<(), String> {
+    if BASE.is_empty() {
+        return Err("没有配置更新地址：同步改成本机坚果云后原来的更新服务器不部署了，请手动下载新版本".into());
+    }
     let latest: Value = agent(20).get(&format!("{BASE}latest.json")).call().map_err(|e| format!("连不上更新服务器：{e}"))?.body_mut().read_json().map_err(|e| e.to_string())?;
     let ver = latest["version"].as_str().unwrap_or("").to_string();
     with(|s| s.latest = Some(latest.clone()));

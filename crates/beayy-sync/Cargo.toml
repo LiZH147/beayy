@@ -13,7 +13,15 @@ chacha20poly1305 = "0.10"
 miniz_oxide = "0.8"
 base64 = "0.22"
 getrandom = "0.2"
-ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
 argon2 = "0.5"
 hkdf = "0.12"
 sha2 = "0.10"
+quick-xml = { version = "0.42.0", default-features = false }
+
+# 分平台：电脑用系统证书库（native-tls：Windows SChannel、macOS Security 框架，不用编 C）；
+# Android 上没有 native-tls（那套要 OpenSSL），换 rustls + 打包进去的根证书。配置在 beayy_core::tls()
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }

@@ -743,8 +743,10 @@ impl Summarizer {
     fn chat(&self, system: &str, user: &str) -> Result<(Map<String, Value>, Value), String> {
         let (gateway, model) = self.settings();
         // 官方：地址是同步服务的代理，认证用账号令牌（模型由服务器定）；自己的网关：地址、模型、密钥都用设置里的
+        // 官方模型的代理走的是旧同步服务（sync.beayy.com）。同步改成本机坚果云后那条链路停了，
+        // 这里保留分支只为把错误说清楚：要摘要就在 设置 → 连接 → 模型 里填自己的地址和密钥。
         let (url, auth) = if self.official() {
-            beayy_sync::official_llm(&beayy_core::data_root()).ok_or("用官方模型要先登录账号：设置 → 账号")?
+            return Err("官方模型代理已停用（同步改成坚果云后不再经过官方服务）：到 设置 → 连接 → 模型 里改成自己的模型地址和密钥".into());
         } else {
             if model.is_empty() {
                 return Err("还没设模型：到设置 → 连接 → 模型 里填".into());
@@ -755,7 +757,7 @@ impl Summarizer {
             {"role": "system", "content": system}, {"role": "user", "content": user}]});
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
-            .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+            .tls_config(beayy_core::tls())
             .timeout_global(Some(std::time::Duration::from_secs(120)))
             // 出错时也读返回体：官方模型的没开通、额度用完写在里面
             .http_status_as_error(false)

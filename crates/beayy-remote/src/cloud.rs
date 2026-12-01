@@ -12,7 +12,7 @@ use base64::Engine;
 use beayy_core::default_root;
 use chrono::{DateTime, Local, Utc};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 pub const AUDIO_KEEP_DAYS: i64 = 7;
 /// 一段转写最多等多久（排队＋转）
 const JOB_WAIT: Duration = Duration::from_secs(15 * 60);
-/// 同一段转失败几次就不再交（坏文件）
+/// 同一段转失败几次就不再交（坏文件）。录音转写停用后暂时没有调用点
+#[allow(dead_code)]
 const MAX_FAILS: u64 = 3;
 /// 解析事件时的来源名（设备名都带编号，用不上服务器地址）
 const SOURCE: &str = "sync";
@@ -61,7 +62,7 @@ fn write_state(root: &Path, st: &Map<String, Value>) {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .tls_config(beayy_core::tls())
         .timeout_global(Some(Duration::from_secs(120)))
         .http_status_as_error(false)
         .build()
@@ -97,8 +98,10 @@ impl CloudNote {
 }
 
 /// 转写票据：快到期（5 分钟内）再取新的
+#[allow(dead_code)]
 struct Ticket(Option<(String, i64)>);
 
+#[allow(dead_code)]
 impl Ticket {
     fn get(&mut self, root: &Path) -> Result<String, String> {
         let now = Utc::now().timestamp_millis();
@@ -107,9 +110,8 @@ impl Ticket {
                 return Ok(t.clone());
             }
         }
-        let got = beayy_sync::ticket(root)?;
-        self.0 = Some(got.clone());
-        Ok(got.0)
+        let _ = root;
+        Err("转写服务跟着旧账号体系一起停用了：录音转写暂不可用".to_string())
     }
 }
 
@@ -152,85 +154,16 @@ pub fn round(relay: &mut Relay, root: &Path, budget: Duration) -> Result<CloudNo
     st.insert("places".into(), Value::Object(places));
     write_state(root, &st);
 
-    // 转写：已有的（别的电脑转的、或这台以前转的）拉下来
-    let seen_tr = st.get("transcripts").and_then(Value::as_object).cloned().unwrap_or_default();
-    let mut trs = seen_tr.clone();
-    let mut done: HashSet<String> = HashSet::new();
-    for it in beayy_sync::list_named(root, "transcript.", 0)? {
-        let (d, n, up) = (it["device"].as_str().unwrap_or(""), it["segment"].as_str().unwrap_or(""), it["updated"].as_i64().unwrap_or(0));
-        let k = format!("{d}/{n}");
-        done.insert(format!("{d}/{}", n.trim_start_matches("transcript.")));
-        if seen_tr.get(&k).and_then(Value::as_i64).map(|x| x >= up).unwrap_or(false) {
-            continue;
-        }
-        match beayy_sync::get_named(root, d, n) {
-            Ok(Some(b)) => {
-                note.added += relay.ingest(root, parse_transcripts(&String::from_utf8_lossy(&b), SOURCE));
-                note.fetched += 1;
-                trs.insert(k, json!(up));
-            }
-            Ok(None) => {}
-            Err(e) => note.errors.push(format!("拉转写 {n}：{e}")),
-        }
-    }
-    st.insert("transcripts".into(), Value::Object(trs));
-    write_state(root, &st);
+    // ---------- 手表录音与转写：按需求停用 ----------
+    // 原来的三步（保留在这里，要恢复时照着接回来）：
+    //   1. list_named("transcript.") → get_named → parse_transcripts → relay.ingest：把别的电脑转好的转写拉下来；
+    //   2. list_named("audio.") → 按时间顺序逐段 get_named → 交转写服务 → put_named("transcript.<段>")；
+    //   3. 转好超过 AUDIO_KEEP_DAYS 天的录音块 delete_named 掉。
+    // 为什么停：录音块是这里面唯一能撑爆额度的东西（16～32 kbps 全天录音，一月 1.6～3.3 GB），
+    // 换成坚果云 WebDAV 之后 1 GB/月 的免费额度扛不住。相关函数（Ticket / transcribe_one / voiceprint /
+    // speakers_path / transcribe_usage / AUDIO_KEEP_DAYS）都还在，只是没有调用点，留着以后恢复。
+    let _ = (budget, t0);
 
-    // 录音：没转的按时间顺序交（段 id 里是开始时刻），转好超过 7 天的删
-    let audio = beayy_sync::list_named(root, "audio.", 0)?;
-    let mut todo: Vec<(String, String)> = vec![];
-    let cutoff = Utc::now().timestamp_millis() - AUDIO_KEEP_DAYS * 86_400_000;
-    for it in &audio {
-        let (d, n, up) = (it["device"].as_str().unwrap_or("").to_string(), it["segment"].as_str().unwrap_or("").to_string(), it["updated"].as_i64().unwrap_or(0));
-        let seg = n.trim_start_matches("audio.").to_string();
-        if done.contains(&format!("{d}/{seg}")) {
-            if up < cutoff {
-                match beayy_sync::delete_named(root, &d, &n) {
-                    Ok(()) => note.deleted += 1,
-                    Err(e) => note.errors.push(format!("删录音 {seg}：{e}")),
-                }
-            }
-            continue;
-        }
-        let fails = st.get("failed").and_then(|f| f.get(format!("{d}/{seg}"))).and_then(Value::as_u64).unwrap_or(0);
-        if fails < MAX_FAILS {
-            todo.push((d, seg));
-        }
-    }
-    todo.sort_by(|a, b| a.1.split('-').next_back().cmp(&b.1.split('-').next_back()).then(a.cmp(b)));
-    note.waiting = todo.len();
-    if todo.is_empty() {
-        return Ok(note);
-    }
-    let me = voiceprint(root);
-    let mut ticket = Ticket(None);
-    for (d, seg) in todo {
-        if t0.elapsed() > budget {
-            break;
-        }
-        match transcribe_one(root, relay, &mut ticket, &d, &seg, me.as_deref()) {
-            Ok(added) => {
-                note.added += added;
-                note.transcribed += 1;
-                note.waiting -= 1;
-                if let Some(Value::Object(f)) = st.get_mut("failed") {
-                    f.remove(&format!("{d}/{seg}"));
-                }
-            }
-            Err(e) => {
-                let f = st.entry("failed").or_insert_with(|| json!({}));
-                let n = f.get(format!("{d}/{seg}")).and_then(Value::as_u64).unwrap_or(0) + 1;
-                f[format!("{d}/{seg}")] = json!(n);
-                note.errors.push(format!("转写 {seg}：{e}"));
-                write_state(root, &st);
-                // 连不上转写服务就别一段段试了
-                if e.contains("连不上") || e.contains("票据") {
-                    break;
-                }
-            }
-        }
-        write_state(root, &st);
-    }
     Ok(note)
 }
 
@@ -279,18 +212,21 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
-/// 本人声纹（base64 的 float32），没录过返回 None
+/// 本人声纹（base64 的 float32），没录过返回 None。录音停用后暂时没有调用点
+#[allow(dead_code)]
 fn voiceprint(root: &Path) -> Option<String> {
     let b = beayy_sync::get_named(root, "account", "voiceprint.json").ok()??;
     let v: Value = serde_json::from_slice(&b).ok()?;
     v["embedding"].as_str().map(String::from)
 }
 
+#[allow(dead_code)]
 fn speakers_path(root: &Path, day: &str) -> PathBuf {
     dir(root).join("speakers").join(format!("{day}.json"))
 }
 
-/// 交一段转写、等结果、写事件、传 transcript 块；返回新写的事件条数
+/// 交一段转写、等结果、写事件、传 transcript 块；返回新写的事件条数。录音转写停用后暂时没有调用点
+#[allow(dead_code)]
 fn transcribe_one(root: &Path, relay: &mut Relay, ticket: &mut Ticket, device: &str, seg: &str, me: Option<&str>) -> Result<usize, String> {
     let b = beayy_sync::get_named(root, device, &format!("audio.{seg}"))?.ok_or("同步服务上没有这段录音了")?;
     let cut = b.iter().position(|&c| c == b'\n').ok_or("录音块格式不对：缺元数据")?;
@@ -361,12 +297,7 @@ pub fn local_sizes(root: &Path) -> BTreeMap<String, u64> {
 }
 
 /// 转写服务上这个账号的任务（设置「数据」页用）：{jobs: {状态: 个数}, bytes, keep_days}
-pub fn transcribe_usage(root: &Path) -> Result<Value, String> {
-    let t = beayy_sync::ticket(root)?.0;
-    let mut r = agent().get(&format!("{}/v2/usage", transcribe_server())).header("Authorization", &format!("Ticket {t}")).call().map_err(|e| format!("连不上转写服务：{e}"))?;
-    let v: Value = r.body_mut().read_json().unwrap_or(Value::Null);
-    if !r.status().is_success() {
-        return Err(format!("转写服务返回 {} {}", r.status().as_u16(), v["detail"].as_str().unwrap_or("")));
-    }
-    Ok(v)
+pub fn transcribe_usage(_root: &Path) -> Result<Value, String> {
+    // 转写服务随旧账号体系一起停用；设置「数据」页据此显示「不可用」而不是报错弹窗
+    Ok(json!({"jobs": {}, "bytes": 0, "keep_days": AUDIO_KEEP_DAYS, "disabled": true}))
 }

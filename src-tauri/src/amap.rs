@@ -21,7 +21,8 @@ pub fn official() -> bool {
 
 /// 官方：同步服务器地址和认证头
 fn official_auth() -> Result<(String, String), String> {
-    beayy_sync::official_auth(&beayy_core::data_root()).ok_or_else(|| "用官方地图要先登录账号：设置 → 账号".to_string())
+    // 官方地图中转走旧同步服务，已停用：要地图请在设置里填自己的高德 Key
+    Err("官方地图中转已停用（同步改成坚果云后不再经过官方服务）：到 设置 → 连接 → 地图 里填自己的高德 Key".to_string())
 }
 
 /// 地图票据：快到期（5 分钟内）再取新的
@@ -34,9 +35,7 @@ fn map_ticket() -> Result<String, String> {
             return Ok(t);
         }
     }
-    let got = beayy_sync::ticket_for(&beayy_core::data_root(), "map").map_err(|e| if e.contains("没登录") { "用官方地图要先登录账号：设置 → 账号".to_string() } else { e })?;
-    *MAP_TICKET.lock().unwrap() = Some(got.clone());
-    Ok(got.0)
+    Err("官方地图中转已停用：到 设置 → 连接 → 地图 里填自己的高德 Key".to_string())
 }
 
 /// 发一个高德 Web 服务请求：官方的经官方服务中转，自己的直接带 Key
@@ -86,7 +85,7 @@ pub fn set_amap_js(key: String, code: String) -> Result<(), String> {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .tls_config(beayy_core::tls())
         .timeout_global(Some(Duration::from_secs(10)))
         // 出错时也读返回体：官方地图没开通、额度用完写在里面
         .http_status_as_error(false)

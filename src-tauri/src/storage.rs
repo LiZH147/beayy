@@ -40,48 +40,36 @@ fn local(root: &Path) -> Value {
     })
 }
 
-/// Cloudflare 同步服务：按种类合计
+/// 网盘（坚果云）这一侧：从本机的上传记录数出「我传了多少块」。
+/// 不去逐个 PROPFIND 统计大小——那要成百上千次请求，会把坚果云的次数额度吃光；
+/// 真实占用请看坚果云网页版「我的文件」里的 `/Beayy`。
 fn cloud(root: &Path) -> Value {
-    if beayy_sync::load(root).is_none() {
-        return json!({"error": "没登录账号，没有存到 Cloudflare"});
-    }
-    let u = match beayy_sync::usage(root) {
-        Ok(u) => u,
-        Err(e) => return json!({"error": e}),
+    let Some(c) = beayy_sync::load(root) else {
+        return json!({"error": "这台电脑还没连同步"});
     };
-    let max_days = u["audio_max_days"].as_i64().unwrap_or(30);
-    let mut kinds: BTreeMap<String, (u64, u64, i64)> = BTreeMap::new();
-    for it in u["items"].as_array().cloned().unwrap_or_default() {
-        let e = kinds.entry(it["kind"].as_str().unwrap_or("").to_string()).or_insert((0, 0, i64::MAX));
-        e.0 += it["count"].as_u64().unwrap_or(0);
-        e.1 += it["bytes"].as_u64().unwrap_or(0);
-        e.2 = e.2.min(it["oldest"].as_i64().unwrap_or(i64::MAX));
-    }
-    let keep_audio = format!("转写完 {} 天后删，没转的最多 {max_days} 天", beayy_remote::cloud::AUDIO_KEEP_DAYS);
-    let names = [
-        ("segment", "电脑和手机记录", "长期"),
-        ("summary", "10 分钟摘要", "长期"),
-        ("audio", "录音", keep_audio.as_str()),
-        ("transcript", "对话转写", "长期"),
-        ("places", "停留点", "长期"),
-        ("account", "账号设置和声纹", "长期"),
+    let (devices, segs, sums, names) = beayy_sync::uploaded_counts(root);
+    let row = |key: &str, name: &str, count: usize, keep: &str| json!({"key": key, "name": name, "count": count, "bytes": Value::Null, "oldest": Value::Null, "keep": keep});
+    let items = vec![
+        row("segment", "电脑和手机记录", segs, "长期"),
+        row("summary", "10 分钟摘要", sums, "长期"),
+        row("names", "设备改名", names, "长期"),
+        row("device", "设备目录", devices, "长期"),
     ];
-    let items: Vec<Value> = names
-        .iter()
-        .map(|(k, name, keep)| {
-            let (count, bytes, oldest) = kinds.get(*k).cloned().unwrap_or((0, 0, i64::MAX));
-            json!({"key": k, "name": name, "count": count, "bytes": bytes, "oldest": if oldest == i64::MAX { Value::Null } else { json!(oldest) }, "keep": keep})
-        })
-        .collect();
-    let total: u64 = kinds.values().map(|x| x.1).sum();
-    json!({"server": beayy_sync::load(root).map(|a| a.server).unwrap_or_default(), "total": total, "items": items})
+    json!({
+        "server": c.dav.base,
+        "path": c.dav.root,
+        "user": c.dav.user,
+        "total": segs + sums,
+        "items": items,
+        "note": "这里的块数是本机传上去的数量；实际占多少空间请看坚果云网页版",
+    })
 }
 
 /// 转写服务：这个账号排队、在转的任务
 fn transcribe(root: &Path) -> Value {
     let server = beayy_remote::cloud::transcribe_server();
     if beayy_sync::load(root).is_none() {
-        return json!({"server": server, "error": "没登录账号，转写服务认不出你"});
+        return json!({"server": server, "disabled": true, "error": "录音转写已停用（同步改成坚果云后不再经过官方服务）"});
     }
     match beayy_remote::cloud::transcribe_usage(root) {
         Ok(v) => json!({"server": server, "jobs": v["jobs"], "bytes": v["bytes"], "keep": "音频转完就删，结果取走就删，没取走的最多 7 天"}),

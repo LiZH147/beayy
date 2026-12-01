@@ -31,7 +31,8 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 const PRODUCT: &str = "Be Authentic. Your Yesterdays.";
 const PHONE_EVERY: Duration = Duration::from_secs(300);
 /// 手表对话、iPhone 停留点：每 2 分钟一轮（账号同步的列表接口便宜，停留点早点到）
-const RELAY_EVERY: Duration = Duration::from_secs(120);
+/// 停留点和配置那一轮：坚果云限 600 次请求/30 分钟，2 分钟一轮会把额度点光，改成 1 小时
+const RELAY_EVERY: Duration = Duration::from_secs(3600);
 
 struct AppState {
     log: Arc<EventLog>,
@@ -308,8 +309,8 @@ fn main() {
         return;
     }
     if args.get(1).map(|a| a == "--ticket-file").unwrap_or(false) {
-        let r = beayy_sync::ticket(&data_root()).and_then(|(t, _)| std::fs::write(args.get(2).cloned().unwrap_or_default(), t).map_err(|e| e.to_string()));
-        println!("{}", r.map(|_| "已写".to_string()).unwrap_or_else(|e| e));
+        // 转写票据随旧账号体系一起停用
+        println!("转写票据已停用（同步改成坚果云后不再经过官方服务）");
         return;
     }
     if args.get(1).map(|a| a == "--relay-import").unwrap_or(false) {
@@ -350,8 +351,8 @@ fn main() {
             Some("test_model") => json!(tauri::async_runtime::block_on(data::test_model()).map(|_| "通了".to_string()).unwrap_or_else(|e| e)),
             Some("amap_search") => amap::amap_search(args.get(3).cloned().unwrap_or_default(), Some(32.0475), Some(118.9215)).map(|v| json!(v.len())).unwrap_or_else(|e| json!({ "error": e })),
             Some("amap_js") => tauri::async_runtime::block_on(amap::amap_js_config()).as_object().map(|o| json!(o.keys().collect::<Vec<_>>())).unwrap_or(json!(null)),
-            Some("sync_usage") => beayy_sync::usage(&beayy_core::data_root()).unwrap_or_else(|e| json!({ "error": e })),
-            Some("ticket") => beayy_sync::ticket(&beayy_core::data_root()).map(|(t, exp)| json!({ "len": t.len(), "expires": exp })).unwrap_or_else(|e| json!({ "error": e })),
+            Some("sync_usage") => json!({"disabled": true, "error": "用量统计走旧账号体系，已停用"}),
+            Some("ticket") => json!({"error": "转写票据已停用"}),
             _ => json!({"error": "用法：--dump list_days|get_day 日期|get_settings|get_rules|place_stats"}),
         };
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -368,9 +369,7 @@ fn main() {
             data::list_days, data::get_day, data::get_rules, data::save_rules,
             data::get_settings, data::save_settings, storage::storage_stats, data::llm_status, data::set_api_key, data::set_relay_token, data::delete_since, data::list_devices, data::rename_device, data::set_place_label, data::recent_events, data::set_place_pick, data::clear_place_pick, data::list_place_labels, data::place_stats, data::edit_place_label, amap::set_amap_key, amap::amap_around, amap::amap_search, amap::amap_map, amap::amap_js_config, amap::set_amap_js, icons::get_icons, daily::generate_daily, data::test_model,
             data::get_profile, data::save_profile, data::list_projects, data::merge_project, data::set_project_domain,
-            sync::sync_status, sync::sync_now,
-            sync::account_signup, sync::account_login, sync::account_claim, sync::account_recover, sync::account_password,
-            sync::account_info, sync::account_remove_device, sync::account_logout, sync::account_recovery_code,
+            sync::sync_status, sync::sync_now, sync::sync_connect, sync::sync_disconnect, sync::sync_backfill,
             update::update_status, update::update_check, update::update_apply
         ])
         .setup(|app| {
@@ -405,7 +404,7 @@ fn main() {
 
             // 10 分钟摘要：每个整 10 分过后 1 分钟调起 Python 脚本（并跑版也跑，脚本跳过已写过的分段，锁文件防重入）
             summarizer::start(state.log.clone(), state.paused.clone());
-            // 日总结：每天 21:30 写当天，次日 0:15 重写前一天
+            // 日总结：每天 23:30 写当天，次日 0:15 重写前一天
             daily::start(state.paused.clone());
             // 多设备同步：每 5 分钟一轮（没开同步就什么都不做；测试版不同步）
             sync::start(state.log.clone());
@@ -494,7 +493,7 @@ fn main() {
                     waited += Duration::from_secs(1);
                 }
             });
-            // 后台：手表对话、iPhone 停留点每 2 分钟一轮（账号同步的新链路，加上过渡期的旧录音服务器；没登录、没设置就什么都不做）
+            // 后台：停留点和配置每小时一轮（录音转写那条链路已停用；没连网盘、没设置就什么都不做）
             let st = state.clone();
             let relay_root = data_root();
             std::thread::spawn(move || {
